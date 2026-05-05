@@ -9,16 +9,18 @@ import (
 )
 
 // loadEmbedder loads the ONNX embedder from RIFFLE_MODEL_PATH, embedded bytes, or errors.
+// Both RIFFLE_MODEL_PATH and RIFFLE_TOKENIZER_PATH must be set to use file-based loading;
+// if only one is set, or neither, the build-time embedded model is used instead.
 func loadEmbedder() (embedder.Embedder, error) {
 	modelPath := os.Getenv("RIFFLE_MODEL_PATH")
 	tokPath := os.Getenv("RIFFLE_TOKENIZER_PATH")
-	if modelPath != "" {
+	if modelPath != "" && tokPath != "" {
 		return embedder.NewONNX(modelPath, tokPath)
 	}
 	if len(embedder.EmbeddedModel()) > 0 {
 		return embedder.NewFromBytes(embedder.EmbeddedModel(), embedder.EmbeddedTokenizer())
 	}
-	return nil, fmt.Errorf("no model found: set RIFFLE_MODEL_PATH or build with -tags embedmodel")
+	return nil, fmt.Errorf("no model found: set RIFFLE_MODEL_PATH and RIFFLE_TOKENIZER_PATH, or build with -tags embedmodel")
 }
 
 // discoverIndexRoot walks up from CWD looking for a .riffle directory.
