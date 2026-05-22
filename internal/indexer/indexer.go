@@ -107,6 +107,14 @@ func (m *Manager) Reindex(ctx context.Context, full bool) error {
 		Excludes:    m.excludes,
 		MaxDepth:    m.maxDepth,
 		Concurrency: runtime.NumCPU(),
+		IsUnchanged: func(relPath string, merkleHash [32]byte) bool {
+			if existing != nil {
+				if node, ok := existing.NodeByPath(relPath); ok {
+					return node.MerkleHash == merkleHash
+				}
+			}
+			return false
+		},
 	}
 	w := walker.New(wCfg, m.emb)
 

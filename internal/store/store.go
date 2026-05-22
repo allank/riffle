@@ -24,6 +24,7 @@ type Store struct {
 	Nodes   []Node
 	Vector  vector.Index
 	root    string
+	pathMap map[string]int
 }
 
 func New(root string, exts []string) *Store {
@@ -34,24 +35,30 @@ func New(root string, exts []string) *Store {
 		},
 		ExtList: exts,
 		root:    root,
+		pathMap: make(map[string]int),
 	}
 }
 
 func (s *Store) AddNode(n Node) {
 	s.Nodes = append(s.Nodes, n)
 	s.Header.DirCount = uint32(len(s.Nodes))
+	if s.pathMap == nil {
+		s.pathMap = make(map[string]int)
+	}
+	s.pathMap[n.RelPath] = len(s.Nodes) - 1
 }
 
 func (s *Store) SetRootHash(h [32]byte) { s.Header.RootHash = h }
 
 func (s *Store) NodeByPath(relPath string) (Node, bool) {
-	ph := sha256.Sum256([]byte(relPath))
-	for _, n := range s.Nodes {
-		if sha256.Sum256([]byte(n.RelPath)) == ph {
-			return n, true
-		}
+	if s.pathMap == nil {
+		return Node{}, false
 	}
-	return Node{}, false
+	idx, ok := s.pathMap[relPath]
+	if !ok {
+		return Node{}, false
+	}
+	return s.Nodes[idx], true
 }
 
 // Save writes the store atomically to path (writes to path+".tmp", then renames).
@@ -125,7 +132,9 @@ func Open(path string, idx vector.Index) (*Store, error) {
 }
 
 func readFrom(r io.Reader, idx vector.Index) (*Store, error) {
-	s := &Store{}
+	s := &Store{
+		pathMap: make(map[string]int),
+	}
 	if err := binary.Read(r, binary.LittleEndian, &s.Header); err != nil {
 		return nil, fmt.Errorf("read header: %w", err)
 	}
@@ -164,6 +173,7 @@ func readFrom(r io.Reader, idx vector.Index) (*Store, error) {
 			VectorID:   entry.VectorID,
 			MTime:      entry.MTime,
 		}
+		s.pathMap[s.Nodes[i].RelPath] = i
 	}
 	if idx != nil {
 		if err := idx.Load(r); err != nil {

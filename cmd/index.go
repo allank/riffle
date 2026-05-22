@@ -84,6 +84,14 @@ func runIndex(cmd *cobra.Command, args []string) error {
 		Extensions:  cfg.Ext,
 		MaxDepth:    cfg.Depth,
 		Concurrency: cfg.Concurrency,
+		IsUnchanged: func(relPath string, merkleHash [32]byte) bool {
+			if existing != nil {
+				if node, ok := existing.NodeByPath(relPath); ok {
+					return node.MerkleHash == merkleHash
+				}
+			}
+			return false
+		},
 	}
 	w := walker.New(wCfg, emb)
 

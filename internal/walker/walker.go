@@ -24,6 +24,7 @@ type Config struct {
 	Excludes    []string
 	MaxDepth    int
 	Concurrency int
+	IsUnchanged func(relPath string, merkleHash [32]byte) bool
 }
 
 type Result struct {
@@ -47,6 +48,14 @@ func New(cfg Config, emb embedder.Embedder) *Walker {
 	return &Walker{cfg: cfg, emb: emb}
 }
 
+type dirInfo struct {
+	relPath    string
+	absPath    string
+	fileHashes [][32]byte
+	subdirs    []string
+	merkleHash [32]byte
+}
+
 // Walk traverses the directory tree and emits Results.
 func (w *Walker) Walk(ctx context.Context) (<-chan Result, <-chan error) {
 	results := make(chan Result, 64)
@@ -56,9 +65,9 @@ func (w *Walker) Walk(ctx context.Context) (<-chan Result, <-chan error) {
 		defer close(results)
 		defer close(errs)
 
-		sem := make(chan struct{}, w.cfg.Concurrency)
-		var wg sync.WaitGroup
+		dirs := make(map[string]*dirInfo)
 
+		// 1. Scan filesystem for metadata (non-recursive hashes of files)
 		err := filepath.WalkDir(w.cfg.Root, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return nil
@@ -79,7 +88,6 @@ func (w *Walker) Walk(ctx context.Context) (<-chan Result, <-chan error) {
 						return filepath.SkipDir
 					}
 				}
-				// Fall through to process as a directory
 			} else if !d.IsDir() {
 				return nil
 			}
@@ -105,70 +113,143 @@ func (w *Walker) Walk(ctx context.Context) (<-chan Result, <-chan error) {
 			default:
 			}
 
+			// Read immediate files and calculate their hashes
+			entries, readErr := os.ReadDir(path)
+			if readErr != nil {
+				return nil
+			}
+
+			extSet := make(map[string]bool)
+			for _, e := range w.cfg.Extensions {
+				extSet[strings.ToLower(e)] = true
+			}
+
+			var fileHashes [][32]byte
+			for _, e := range entries {
+				if e.IsDir() {
+					continue
+				}
+				if !extSet[strings.ToLower(filepath.Ext(e.Name()))] {
+					continue
+				}
+				info, infoErr := e.Info()
+				if infoErr != nil {
+					continue
+				}
+				fileHashes = append(fileHashes, merkle.FileHash(e.Name(), info.ModTime(), info.Size()))
+			}
+
+			dirs[rel] = &dirInfo{
+				relPath:    rel,
+				absPath:    path,
+				fileHashes: fileHashes,
+			}
+
+			return nil
+		})
+
+		if err != nil {
+			errs <- err
+			return
+		}
+
+		// 2. Build parent-child relationships
+		for rel := range dirs {
+			parent := filepath.Dir(rel)
+			if parent != "." && parent != "" {
+				if pInfo, ok := dirs[parent]; ok {
+					pInfo.subdirs = append(pInfo.subdirs, rel)
+				}
+			}
+		}
+
+		// 3. Compute Merkle hashes recursively
+		var computeMerkle func(string) [32]byte
+		computeMerkle = func(relPath string) [32]byte {
+			dInfo := dirs[relPath]
+			if dInfo == nil {
+				return [32]byte{}
+			}
+			if dInfo.merkleHash != [32]byte{} {
+				return dInfo.merkleHash
+			}
+
+			var children [][32]byte
+			children = append(children, dInfo.fileHashes...)
+			for _, sub := range dInfo.subdirs {
+				children = append(children, computeMerkle(sub))
+			}
+			dInfo.merkleHash = merkle.DirHash(children)
+			return dInfo.merkleHash
+		}
+
+		for rel := range dirs {
+			computeMerkle(rel)
+		}
+
+		// 4. Concurrently generate summaries and embeddings for directories
+		sem := make(chan struct{}, w.cfg.Concurrency)
+		var wg sync.WaitGroup
+
+		for _, dInfo := range dirs {
+			select {
+			case <-ctx.Done():
+				errs <- ctx.Err()
+				return
+			default:
+			}
+
 			wg.Add(1)
 			select {
 			case sem <- struct{}{}:
 			case <-ctx.Done():
 				wg.Done()
-				return ctx.Err()
+				errs <- ctx.Err()
+				return
 			}
-			go func(absPath, relPath string) {
+
+			go func(di *dirInfo) {
 				defer wg.Done()
 				defer func() { <-sem }()
-				r := w.processDir(absPath, relPath)
+
+				// If the directory has not changed, we can completely bypass summarization and embedding!
+				if w.cfg.IsUnchanged != nil && w.cfg.IsUnchanged(di.relPath, di.merkleHash) {
+					select {
+					case results <- Result{
+						RelPath:    di.relPath,
+						AbsPath:    di.absPath,
+						MerkleHash: di.merkleHash,
+						Vector:     nil, // Indexer will reuse existing vector
+					}:
+					case <-ctx.Done():
+					}
+					return
+				}
+
+				var vec []float32
+				if w.emb != nil {
+					sumText, _ := summary.Build(di.absPath, di.relPath, summary.Config{
+						Extensions: w.cfg.Extensions,
+						MaxTokens:  512,
+					})
+					vec, _ = w.emb.Embed(sumText)
+				}
+
 				select {
-				case results <- r:
+				case results <- Result{
+					RelPath:    di.relPath,
+					AbsPath:    di.absPath,
+					MerkleHash: di.merkleHash,
+					Vector:     vec,
+				}:
 				case <-ctx.Done():
 				}
-			}(path, rel)
-			return nil
-		})
+			}(dInfo)
+		}
 		wg.Wait()
-		if err != nil {
-			errs <- err
-		}
 	}()
+
 	return results, errs
-}
-
-func (w *Walker) processDir(absPath, relPath string) Result {
-	entries, _ := os.ReadDir(absPath)
-	extSet := make(map[string]bool)
-	for _, e := range w.cfg.Extensions {
-		extSet[strings.ToLower(e)] = true
-	}
-
-	var childHashes [][32]byte
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
-		if !extSet[strings.ToLower(filepath.Ext(e.Name()))] {
-			continue
-		}
-		info, err := e.Info()
-		if err != nil {
-			continue
-		}
-		childHashes = append(childHashes, merkle.FileHash(e.Name(), info.ModTime(), info.Size()))
-	}
-	mhash := merkle.DirHash(childHashes)
-
-	var vec []float32
-	if w.emb != nil {
-		sumText, _ := summary.Build(absPath, relPath, summary.Config{
-			Extensions: w.cfg.Extensions,
-			MaxTokens:  512,
-		})
-		vec, _ = w.emb.Embed(sumText)
-	}
-
-	return Result{
-		RelPath:    relPath,
-		AbsPath:    absPath,
-		MerkleHash: mhash,
-		Vector:     vec,
-	}
 }
 
 // Count returns the number of indexable directories without embedding.

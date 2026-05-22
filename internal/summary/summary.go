@@ -7,6 +7,10 @@ import (
 	"strings"
 )
 
+var hardExcludes = map[string]bool{
+	".git": true, "node_modules": true, ".riffle": true, ".obsidian": true,
+}
+
 type Config struct {
 	Extensions []string
 	MaxTokens  int
@@ -26,8 +30,44 @@ func Build(absDir string, relPath string, cfg Config) (string, error) {
 
 	var filenames []string
 	var firstLines []string
+	var subdirs []string
+	var nestedItems []string
+
 	for _, e := range entries {
 		if e.IsDir() {
+			if hardExcludes[e.Name()] || strings.HasPrefix(e.Name(), ".") {
+				continue
+			}
+			subdirs = append(subdirs, e.Name())
+
+			// Conduct a shallow walk of this subdirectory up to depth 2
+			subAbs := filepath.Join(absDir, e.Name())
+			filepath.WalkDir(subAbs, func(path string, d os.DirEntry, walkErr error) error {
+				if walkErr != nil {
+					return nil
+				}
+				rel, _ := filepath.Rel(subAbs, path)
+				if rel == "." {
+					return nil
+				}
+				// Limit depth to 2
+				depth := strings.Count(rel, string(os.PathSeparator)) + 1
+				if depth > 2 {
+					return filepath.SkipDir
+				}
+				if d.IsDir() {
+					if hardExcludes[d.Name()] || strings.HasPrefix(d.Name(), ".") {
+						return filepath.SkipDir
+					}
+					nestedItems = append(nestedItems, d.Name())
+				} else {
+					ext := strings.ToLower(filepath.Ext(d.Name()))
+					if extSet[ext] {
+						nestedItems = append(nestedItems, d.Name())
+					}
+				}
+				return nil
+			})
 			continue
 		}
 		ext := strings.ToLower(filepath.Ext(e.Name()))
@@ -49,7 +89,26 @@ func Build(absDir string, relPath string, cfg Config) (string, error) {
 	sb.WriteString(relPath)
 	if len(filenames) > 0 {
 		sb.WriteByte('\n')
+		sb.WriteString("Files: ")
 		sb.WriteString(strings.Join(filenames, " "))
+	}
+	if len(subdirs) > 0 {
+		sb.WriteByte('\n')
+		sb.WriteString("Subdirectories: ")
+		sb.WriteString(strings.Join(subdirs, " "))
+	}
+	if len(nestedItems) > 0 {
+		seen := make(map[string]bool)
+		var uniqueNested []string
+		for _, item := range nestedItems {
+			if !seen[item] {
+				seen[item] = true
+				uniqueNested = append(uniqueNested, item)
+			}
+		}
+		sb.WriteByte('\n')
+		sb.WriteString("Nested: ")
+		sb.WriteString(strings.Join(uniqueNested, " "))
 	}
 	if len(firstLines) > 0 {
 		sb.WriteByte('\n')

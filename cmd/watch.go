@@ -24,6 +24,7 @@ func init() {
 	rootCmd.AddCommand(watchCmd)
 	watchCmd.Flags().String("listen", "", "MCP server bind address (overrides config)")
 	watchCmd.Flags().StringSlice("exclude", nil, "Directory names or relative paths to exclude from watching and indexing")
+	watchCmd.Flags().Bool("stdio", false, "Serve MCP queries over standard input/output (stdio)")
 }
 
 var watchCmd = &cobra.Command{
@@ -81,17 +82,31 @@ func runWatch(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("start watcher: %w", err)
 	}
 
-	srv := mcpserver.New(listen, root, mgr, w.Mode)
-	if err := srv.Start(); err != nil {
-		return fmt.Errorf("start MCP server: %w", err)
-	}
+	var srv *mcpserver.Server
+	var stdioErrChan chan error
 
-	if host, _, err := net.SplitHostPort(srv.Addr()); err == nil {
-		if ip := net.ParseIP(host); ip != nil && !ip.IsLoopback() {
-			log.Printf("warn listen=%s auth=none network_accessible=true", srv.Addr())
+	stdioEnabled, _ := cmd.Flags().GetBool("stdio")
+	if stdioEnabled {
+		stdioSrv := mcpserver.NewStdio(root, mgr, w.Mode)
+		stdioErrChan = make(chan error, 1)
+		go func() {
+			log.Printf("watching path=%s stdio=true mode=%s\n", root, w.Mode())
+			err := stdioSrv.Serve(ctx, os.Stdin, os.Stdout)
+			stdioErrChan <- err
+		}()
+	} else {
+		srv = mcpserver.New(listen, root, mgr, w.Mode)
+		if err := srv.Start(); err != nil {
+			return fmt.Errorf("start MCP server: %w", err)
 		}
+
+		if host, _, err := net.SplitHostPort(srv.Addr()); err == nil {
+			if ip := net.ParseIP(host); ip != nil && !ip.IsLoopback() {
+				log.Printf("warn listen=%s auth=none network_accessible=true", srv.Addr())
+			}
+		}
+		fmt.Printf("watching path=%s listen=%s mode=%s\n", root, srv.Addr(), w.Mode())
 	}
-	fmt.Printf("watching path=%s listen=%s mode=%s\n", root, srv.Addr(), w.Mode())
 
 	sighup := make(chan os.Signal, 1)
 	signal.Notify(sighup, syscall.SIGHUP)
@@ -123,11 +138,20 @@ func runWatch(cmd *cobra.Command, args []string) error {
 	select {
 	case <-sigterm:
 	case <-cmd.Context().Done():
+	case err := <-stdioErrChan:
+		if err != nil {
+			log.Printf("stdio server error: %v", err)
+		} else {
+			log.Println("stdio server connection closed")
+		}
 	}
 
 	log.Println("Shutting down...")
 	cancel()
-	shutCtx, shutCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer shutCancel()
-	return srv.Shutdown(shutCtx)
+	if srv != nil {
+		shutCtx, shutCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer shutCancel()
+		return srv.Shutdown(shutCtx)
+	}
+	return nil
 }
