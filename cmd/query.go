@@ -7,6 +7,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/allank/murli"
+	murlicobra "github.com/allank/murli/cobra"
 	"github.com/allank/riffle/internal/config"
 	"github.com/allank/riffle/internal/output"
 	"github.com/allank/riffle/internal/store"
@@ -21,6 +23,27 @@ func init() {
 	queryCmd.Flags().String("format", "", "Output format: plain, json, yaml")
 	queryCmd.Flags().Bool("relative", true, "Output relative paths")
 	queryCmd.Flags().Bool("pretty", false, "Human-readable table")
+
+	murlicobra.Annotate(queryCmd, murli.Metadata{
+		AgentDescription: "Finds the most semantically relevant directories in the indexed codebase/vault for a natural-language query.",
+		WhenToUse:        "Use when you want to discover directories or context files that conceptually match a search query. Do NOT use if you are looking for an exact literal keyword match.",
+		Idempotent:       true,
+		Arguments: []murli.ArgumentMetadata{
+			{Name: "text", Type: "string", Required: true, Description: "Natural language query term"},
+		},
+		Returns: &murli.ReturnSchema{
+			Type:        "json",
+			Description: "Ranked list of conceptually matching directory paths and similarity scores",
+			Shape: map[string]any{
+				"path":  "string (relative or absolute path to matched directory)",
+				"score": "float (cosine similarity score, 0.0 to 1.0)",
+			},
+		},
+		Examples: []string{
+			"riffle query \"woodworking projects\"",
+			"riffle query \"recipes\" --top 3",
+		},
+	})
 }
 
 var queryCmd = &cobra.Command{
@@ -102,17 +125,38 @@ func runQuery(cmd *cobra.Command, args []string) error {
 		results = append(results, output.QueryResult{Path: path, Score: h.Score})
 	}
 
+	writer := murlicobra.NewWriter(cmd)
+
 	if len(results) == 0 {
-		os.Exit(1)
+		return &murli.AgentError{
+			Code:        murli.ExitUserError,
+			ErrorType:   "no_results",
+			Message:     "no semantically relevant directories found matching the query",
+			Suggestion:  "Try a broader natural language query, check the similarity threshold flag, or ensure your vault is indexed.",
+			Recoverable: true,
+		}
 	}
 
-	switch {
-	case pretty:
-		output.WritePrettyQuery(os.Stdout, queryText, indexRoot, results)
-	case cfg.Format == "json":
-		output.WriteJSONQuery(os.Stdout, queryText, indexRoot, relative, results)
-	default:
-		output.WritePlainQuery(os.Stdout, results)
+	if writer.IsTTY() {
+		switch {
+		case pretty:
+			output.WritePrettyQuery(os.Stdout, queryText, indexRoot, results)
+		default:
+			output.WritePlainQuery(os.Stdout, results)
+		}
+	} else {
+		payload := struct {
+			Query    string               `json:"query"`
+			Root     string               `json:"root"`
+			Relative bool                 `json:"relative"`
+			Results  []output.QueryResult `json:"results"`
+		}{
+			Query:    queryText,
+			Root:     indexRoot,
+			Relative: relative,
+			Results:  results,
+		}
+		writer.WriteSuccess("", payload)
 	}
 	return nil
 }

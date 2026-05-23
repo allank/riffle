@@ -5,11 +5,14 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/allank/murli"
+	murlicobra "github.com/allank/murli/cobra"
 	"github.com/allank/riffle/internal/config"
 	"github.com/allank/riffle/internal/output"
 	"github.com/allank/riffle/internal/store"
@@ -24,6 +27,30 @@ func init() {
 	indexCmd.Flags().StringSlice("ext", nil, "File extensions to include")
 	indexCmd.Flags().Int("concurrency", 0, "Goroutine count (0=NumCPU)")
 	indexCmd.Flags().Bool("pretty", false, "Show progress")
+
+	murlicobra.Annotate(indexCmd, murli.Metadata{
+		AgentDescription: "Builds or updates the semantic directory summary index recursively. Uses bottom-up Merkle Tree propagation for incremental O(1) change detection and caching.",
+		WhenToUse:        "Use when you want to create an index for a folder or refresh an existing index after directories or markdown files have changed.",
+		Idempotent:       true,
+		Arguments: []murli.ArgumentMetadata{
+			{Name: "path", Type: "string", Required: true, Description: "Directory path to index"},
+		},
+		Returns: &murli.ReturnSchema{
+			Type:        "json",
+			Description: "Summary of indexed files and duration",
+			Shape: map[string]any{
+				"path":             "string (absolute path of the index root)",
+				"changed":          "int (count of directories updated/indexed)",
+				"skipped":          "int (count of unchanged cached directories skipped)",
+				"extensions":       "[]string (file extensions processed)",
+				"duration_seconds": "float (elapsed time in seconds)",
+			},
+		},
+		Examples: []string{
+			"riffle index . --pretty",
+			"riffle index /path/to/vault --full",
+		},
+	})
 }
 
 var indexCmd = &cobra.Command{
@@ -170,11 +197,25 @@ func runIndex(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	writer := murlicobra.NewWriter(cmd)
+
 	if err := newStore.Save(indexPath); err != nil {
 		return fmt.Errorf("save index: %w", err)
 	}
 
 	dur := time.Since(start).Seconds()
-	output.WriteIndexLLM(os.Stdout, root, int(changed.Load()), int(skipped.Load()), cfg.Ext, dur)
+
+	payload := map[string]any{
+		"path":             root,
+		"changed":          int(changed.Load()),
+		"skipped":          int(skipped.Load()),
+		"extensions":       cfg.Ext,
+		"duration_seconds": dur,
+	}
+
+	humanText := fmt.Sprintf("indexed path=%s changed=%d skipped=%d ext=%s duration=%.1fs",
+		root, int(changed.Load()), int(skipped.Load()), strings.Join(cfg.Ext, ","), dur)
+
+	writer.WriteSuccess(humanText, payload)
 	return nil
 }

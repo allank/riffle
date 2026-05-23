@@ -1,9 +1,9 @@
 package cmd
 
 import (
-	"os"
-
 	"github.com/spf13/cobra"
+
+	murlicobra "github.com/allank/murli/cobra"
 )
 
 // Version is set at build time via -ldflags "-X github.com/allank/riffle/cmd.Version=vX.Y.Z".
@@ -20,7 +20,5 @@ func init() {
 }
 
 func Execute() {
-	if err := rootCmd.Execute(); err != nil {
-		os.Exit(2)
-	}
+	_ = murlicobra.Execute(rootCmd)
 }

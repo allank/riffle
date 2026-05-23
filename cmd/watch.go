@@ -14,6 +14,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/allank/murli"
+	murlicobra "github.com/allank/murli/cobra"
 	"github.com/allank/riffle/internal/config"
 	"github.com/allank/riffle/internal/indexer"
 	"github.com/allank/riffle/internal/mcpserver"
@@ -25,6 +27,23 @@ func init() {
 	watchCmd.Flags().String("listen", "", "MCP server bind address (overrides config)")
 	watchCmd.Flags().StringSlice("exclude", nil, "Directory names or relative paths to exclude from watching and indexing")
 	watchCmd.Flags().Bool("stdio", false, "Serve MCP queries over standard input/output (stdio)")
+
+	murlicobra.Annotate(watchCmd, murli.Metadata{
+		AgentDescription: "Starts a persistent watcher that monitors directory changes and exposes the search database via Model Context Protocol (MCP).",
+		WhenToUse:        "Use when you want to start a long-running MCP daemon (over HTTP or Stdio JSON-RPC) so that AI clients can persistently query and update the index.",
+		Idempotent:       false,
+		Arguments: []murli.ArgumentMetadata{
+			{Name: "path", Type: "string", Required: true, Description: "Directory path to watch"},
+		},
+		Returns: &murli.ReturnSchema{
+			Type:        "text",
+			Description: "Persistent execution log",
+		},
+		Examples: []string{
+			"riffle watch . --listen :8080",
+			"riffle watch /my/vault --stdio",
+		},
+	})
 }
 
 var watchCmd = &cobra.Command{
