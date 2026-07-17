@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/allank/riffle/internal/bm25"
 	"github.com/allank/riffle/internal/merkle"
 	"github.com/allank/riffle/internal/store"
 	"github.com/allank/riffle/internal/vector"
@@ -71,6 +72,11 @@ func TestRoundtrip(t *testing.T) {
 		Context: "See PKCE Flow for the recommended pattern.",
 	})
 
+	bmIdx := bm25.New()
+	bmIdx.AddDocument(0, "OAuth 2.0 token refresh and PKCE flows for single page applications")
+	bmIdx.AddDocument(1, "Authentication service readme")
+	s.BM25 = bmIdx
+
 	require.NoError(t, s.Save(path))
 
 	loadedNoteIdx := vector.NewFlat(4)
@@ -102,6 +108,12 @@ func TestRoundtrip(t *testing.T) {
 	chunkVec, ok := loaded.ChunkVector.Get(0)
 	require.True(t, ok)
 	assert.Equal(t, []float32{1, 1, 0, 0}, chunkVec)
+
+	require.NotNil(t, loaded.BM25)
+	assert.Equal(t, 2, loaded.BM25.Len())
+	bmResults := loaded.BM25.Search("PKCE", 5)
+	require.Len(t, bmResults, 1)
+	assert.Equal(t, uint32(0), bmResults[0].NoteID)
 }
 
 func TestOpenRejectsUnsupportedVersion(t *testing.T) {

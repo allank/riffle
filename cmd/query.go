@@ -27,8 +27,8 @@ func init() {
 	queryCmd.Flags().Bool("pretty", false, "Human-readable table")
 
 	murlicobra.Annotate(queryCmd, murli.Metadata{
-		AgentDescription: "Finds the most semantically relevant chunk of content in the indexed vault for a natural-language query.",
-		WhenToUse:        "Use when you want the specific passage that answers a search query, not just a folder or file to go read. Do NOT use if you are looking for an exact literal keyword match.",
+		AgentDescription: "Finds the most relevant chunk of content in the indexed vault for a query, combining keyword and semantic matching.",
+		WhenToUse:        "Use when you want the specific passage that answers a search query, not just a folder or file to go read. Matches both exact keywords/proper nouns and semantically related phrasing.",
 		Idempotent:       true,
 		Arguments: []murli.ArgumentMetadata{
 			{Name: "text", Type: "string", Required: true, Description: "Natural language query term"},
@@ -53,7 +53,7 @@ func init() {
 
 var queryCmd = &cobra.Command{
 	Use:   "query <text>",
-	Short: "Find the most semantically relevant chunk of content",
+	Short: "Find the most relevant chunk of content",
 	Args:  cobra.ExactArgs(1),
 	RunE:  runQuery,
 }
@@ -106,47 +106,23 @@ func runQuery(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("index was built with model %q, this binary embeds with %q — run riffle index --full to rebuild", s.Model, embedder.ModelName)
 	}
 
-	vec, err := emb.Embed(queryText)
+	hits, err := indexbuild.Query(s, indexRoot, emb, queryText, cfg.Top, threshold)
 	if err != nil {
 		return err
 	}
 
-	if s.ChunkVector == nil {
-		return fmt.Errorf("index has no chunk data (run riffle index first)")
-	}
-	hits, err := s.ChunkVector.Search(vec, cfg.Top)
-	if err != nil {
-		return err
-	}
-
-	// Build VectorID → Chunk lookup map (positional index is unreliable after incremental re-index)
-	chunkByVID := make(map[uint32]store.Chunk, len(s.Chunks))
-	for _, c := range s.Chunks {
-		chunkByVID[c.VectorID] = c
-	}
-
-	var results []output.QueryResult
+	results := make([]output.QueryResult, 0, len(hits))
 	for _, h := range hits {
-		if float64(h.Score) < threshold {
-			continue
-		}
-		chunk, ok := chunkByVID[uint32(h.ID)]
-		if !ok || int(chunk.NoteID) >= len(s.Nodes) {
-			continue
-		}
-		note := s.Nodes[chunk.NoteID]
-		path := note.RelPath
-		absPath := filepath.Join(indexRoot, note.RelPath)
+		path := h.Path
 		if !relative {
-			path = absPath
+			path = filepath.Join(indexRoot, h.Path)
 		}
-		text := indexbuild.ReadChunkText(absPath, chunk)
 		results = append(results, output.QueryResult{
 			Path:          path,
 			Score:         h.Score,
-			RelevantChunk: chunk.Heading,
-			ChunkText:     text,
-			TokenEstimate: indexbuild.EstimateTokens(text),
+			RelevantChunk: h.RelevantChunk,
+			ChunkText:     h.ChunkText,
+			TokenEstimate: h.TokenEstimate,
 		})
 	}
 
@@ -156,7 +132,7 @@ func runQuery(cmd *cobra.Command, args []string) error {
 		return &murli.AgentError{
 			Code:        murli.ExitUserError,
 			ErrorType:   "no_results",
-			Message:     "no semantically relevant content found matching the query",
+			Message:     "no relevant content found matching the query",
 			Suggestion:  "Try a broader natural language query, check the similarity threshold flag, or ensure your vault is indexed.",
 			Recoverable: true,
 		}

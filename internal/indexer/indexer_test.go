@@ -4,11 +4,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/allank/riffle/internal/embedder"
 	"github.com/allank/riffle/internal/indexer"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -79,6 +81,74 @@ func TestManagerQuery(t *testing.T) {
 			"chunk text should be re-read from one of the actual notes' content, got: %s", r.ChunkText)
 		assert.Greater(t, r.TokenEstimate, 0)
 	}
+}
+
+func TestManagerQueryKeywordRecallRescuesNote(t *testing.T) {
+	root := t.TempDir()
+	// The mock embedder is a content hash, not a semantic model, so
+	// vector-only recall has no reason to rank any particular note
+	// highly for a given query — its "similarity" is essentially
+	// arbitrary noise. A rare, exact term appearing in exactly one note
+	// among many decoys is a case BM25 resolves decisively (only one
+	// document contains it, so it scores far above the rest) but that
+	// vector recall alone can't be trusted to surface. If the fused
+	// result reliably surfaces the right note, BM25 is doing real work,
+	// not vector recall alone.
+	for i := range 8 {
+		dir := filepath.Join(root, fmt.Sprintf("notes/decoy%d", i))
+		require.NoError(t, os.MkdirAll(dir, 0755))
+		content := fmt.Sprintf("# Decoy %d\n\n%s", i, strings.Repeat(fmt.Sprintf("filler%d ", i), 20))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "notes.md"), []byte(content), 0644))
+	}
+	targetDir := filepath.Join(root, "notes/target")
+	require.NoError(t, os.MkdirAll(targetDir, 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(targetDir, "notes.md"),
+		[]byte("# Zylophrax Configuration\n\nSetup instructions for the Zylophrax integration module."), 0644))
+
+	mgr := indexer.New(root, &mockEmbedder{})
+	require.NoError(t, mgr.Reindex(context.Background(), false))
+
+	results, err := mgr.Query(context.Background(), "Zylophrax", 3, 0.0)
+	require.NoError(t, err)
+	require.NotEmpty(t, results)
+	assert.Equal(t, filepath.Join("notes", "target", "notes.md"), results[0].Path,
+		"the only note containing the exact term should rank first via BM25, even though vector recall can't distinguish it")
+}
+
+func TestManagerQueryParaphraseUsesSemanticRecall(t *testing.T) {
+	modelPath := filepath.Join("..", "embedder", "model", "model.safetensors")
+	tokPath := filepath.Join("..", "embedder", "model", "tokenizer.json")
+	if _, err := os.Stat(modelPath); os.IsNotExist(err) {
+		t.Skip("model/model.safetensors not present; run make fetch-model")
+	}
+	emb, err := embedder.New(modelPath, tokPath)
+	require.NoError(t, err)
+	defer emb.Close()
+
+	root := t.TempDir()
+	oauthDir := filepath.Join(root, "security")
+	require.NoError(t, os.MkdirAll(oauthDir, 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(oauthDir, "notes.md"),
+		[]byte("# Access Token Lifecycle\n\nWhen a bearer token expires, the client exchanges its refresh token for a new one without requiring the user to log in again."), 0644))
+
+	gardenDir := filepath.Join(root, "hobbies")
+	require.NoError(t, os.MkdirAll(gardenDir, 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(gardenDir, "notes.md"),
+		[]byte("# Tomato Pruning\n\nRemove the small shoots that grow between the main stem and a branch to keep the plant's energy focused on fruit."), 0644))
+
+	mgr := indexer.New(root, emb)
+	require.NoError(t, mgr.Reindex(context.Background(), false))
+
+	// A paraphrase with zero exact-term overlap against the target note's
+	// wording ("how do I get a new access token" vs. "bearer token
+	// expires... exchanges its refresh token") — BM25 alone would find
+	// little to no shared vocabulary. Only semantic (vector) recall can
+	// surface the right note here.
+	results, err := mgr.Query(context.Background(), "how do I get a new access token when mine stops working", 2, 0.0)
+	require.NoError(t, err)
+	require.NotEmpty(t, results)
+	assert.Equal(t, filepath.Join("security", "notes.md"), results[0].Path,
+		"a semantically related paraphrase should surface the token-lifecycle note via vector recall")
 }
 
 func TestManagerIncrementalReindex(t *testing.T) {

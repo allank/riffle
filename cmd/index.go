@@ -13,6 +13,7 @@ import (
 
 	"github.com/allank/murli"
 	murlicobra "github.com/allank/murli/cobra"
+	"github.com/allank/riffle/internal/bm25"
 	"github.com/allank/riffle/internal/config"
 	"github.com/allank/riffle/internal/embedder"
 	"github.com/allank/riffle/internal/indexbuild"
@@ -145,6 +146,9 @@ func runIndex(cmd *cobra.Command, args []string) error {
 	}
 	newStore.Vector = noteIdx
 	newStore.ChunkVector = chunkIdx
+	bm25Idx := bm25.New()
+	newStore.BM25 = bm25Idx
+	idx := indexbuild.Indexes{Note: noteIdx, Chunk: chunkIdx, BM25: bm25Idx}
 
 	// Atomic counters so the progress ticker goroutine can read them safely.
 	var changed, skipped atomic.Int64
@@ -152,12 +156,12 @@ func runIndex(cmd *cobra.Command, args []string) error {
 	processOne := func(r walker.NoteResult) {
 		if r.Unchanged {
 			if existing != nil {
-				indexbuild.CarryOverNote(existing, r.RelPath, newStore, noteIdx, chunkIdx)
+				indexbuild.CarryOverNote(existing, r.RelPath, newStore, idx)
 			}
 			skipped.Add(1)
 			return
 		}
-		indexbuild.AddNote(newStore, noteIdx, chunkIdx, r)
+		indexbuild.AddNote(newStore, idx, r)
 		changed.Add(1)
 	}
 

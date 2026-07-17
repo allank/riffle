@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/allank/riffle/internal/bm25"
 	"github.com/allank/riffle/internal/embedder"
 	"github.com/allank/riffle/internal/indexbuild"
 	"github.com/allank/riffle/internal/store"
@@ -132,6 +133,9 @@ func (m *Manager) Reindex(ctx context.Context, full bool) error {
 	}
 	newStore.Vector = noteIdx
 	newStore.ChunkVector = chunkIdx
+	bm25Idx := bm25.New()
+	newStore.BM25 = bm25Idx
+	idx := indexbuild.Indexes{Note: noteIdx, Chunk: chunkIdx, BM25: bm25Idx}
 
 	wCfg := walker.Config{
 		Root:        m.root,
@@ -153,10 +157,10 @@ func (m *Manager) Reindex(ctx context.Context, full bool) error {
 
 	for r := range results {
 		if r.Unchanged {
-			indexbuild.CarryOverNote(existing, r.RelPath, newStore, noteIdx, chunkIdx)
+			indexbuild.CarryOverNote(existing, r.RelPath, newStore, idx)
 			continue
 		}
-		indexbuild.AddNote(newStore, noteIdx, chunkIdx, r)
+		indexbuild.AddNote(newStore, idx, r)
 	}
 
 	for e := range errs {
@@ -174,14 +178,10 @@ func (m *Manager) Reindex(ctx context.Context, full bool) error {
 	return nil
 }
 
-// Query embeds the query text and returns the top-k nearest chunks above
-// threshold, mapped back to their parent note's path.
+// Query embeds the query text, fuses BM25 keyword recall with chunk-level
+// HNSW semantic recall via Reciprocal Rank Fusion, and returns the top-k
+// results above threshold, each carrying its matching chunk.
 func (m *Manager) Query(ctx context.Context, q string, top int, threshold float64) ([]QueryResult, error) {
-	vec, err := m.emb.Embed(q)
-	if err != nil {
-		return nil, err
-	}
-
 	m.mu.RLock()
 	s := m.current
 	m.mu.RUnlock()
@@ -189,37 +189,20 @@ func (m *Manager) Query(ctx context.Context, q string, top int, threshold float6
 	if s == nil {
 		return nil, fmt.Errorf("no index loaded")
 	}
-	if s.ChunkVector == nil {
-		return nil, fmt.Errorf("index has no chunk vector data")
-	}
 
-	hits, err := s.ChunkVector.Search(vec, top)
+	hits, err := indexbuild.Query(s, m.root, m.emb, q, top, threshold)
 	if err != nil {
 		return nil, err
 	}
 
-	chunkByVID := make(map[uint32]store.Chunk, len(s.Chunks))
-	for _, c := range s.Chunks {
-		chunkByVID[c.VectorID] = c
-	}
-
-	var results []QueryResult
+	results := make([]QueryResult, 0, len(hits))
 	for _, h := range hits {
-		if float64(h.Score) < threshold {
-			continue
-		}
-		chunk, ok := chunkByVID[uint32(h.ID)]
-		if !ok || int(chunk.NoteID) >= len(s.Nodes) {
-			continue
-		}
-		note := s.Nodes[chunk.NoteID]
-		text := indexbuild.ReadChunkText(filepath.Join(m.root, note.RelPath), chunk)
 		results = append(results, QueryResult{
-			Path:          note.RelPath,
+			Path:          h.Path,
 			Score:         h.Score,
-			RelevantChunk: chunk.Heading,
-			ChunkText:     text,
-			TokenEstimate: indexbuild.EstimateTokens(text),
+			RelevantChunk: h.RelevantChunk,
+			ChunkText:     h.ChunkText,
+			TokenEstimate: h.TokenEstimate,
 		})
 	}
 	return results, nil

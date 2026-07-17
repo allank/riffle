@@ -148,7 +148,7 @@ func (s *Server) handleToolsList() any {
 		"tools": []any{
 			map[string]any{
 				"name":        "riffle_query",
-				"description": "Find the most semantically relevant directories for a natural-language query.",
+				"description": "Find the most relevant chunk of content for a query, combining keyword and semantic matching.",
 				"inputSchema": map[string]any{
 					"type": "object",
 					"properties": map[string]any{

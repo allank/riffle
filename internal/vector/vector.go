@@ -598,6 +598,12 @@ func (a *autoIndex) Load(r io.Reader) error {
 	return a.inner.Load(r)
 }
 
+// Cosine returns the cosine similarity between two vectors of equal
+// length. Exported for callers that need a one-off similarity score
+// outside a full Index (e.g. resolving a chunk score for a note that
+// only matched via keyword recall, not vector recall).
+func Cosine(a, b []float32) float32 { return cosine(a, b) }
+
 func cosine(a, b []float32) float32 {
 	var dot, na, nb float64
 	for i := range a {

@@ -9,6 +9,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/allank/riffle/internal/bm25"
 	"github.com/allank/riffle/internal/vector"
 )
 
@@ -71,8 +72,12 @@ type Store struct {
 	// Chunk — the primary retrieval index.
 	Vector      vector.Index
 	ChunkVector vector.Index
-	root        string
-	pathMap     map[string]int
+	// BM25 is the keyword recall index — runs per note, not per chunk.
+	// Fused with ChunkVector search results via Reciprocal Rank Fusion at
+	// query time. See ADR-0001 (no SQLite/FTS5).
+	BM25    *bm25.Index
+	root    string
+	pathMap map[string]int
 }
 
 func New(root string, exts []string) *Store {
@@ -228,6 +233,17 @@ func (s *Store) writeTo(w io.Writer) error {
 		if err := s.ChunkVector.Save(w); err != nil {
 			return fmt.Errorf("save chunk vector index: %w", err)
 		}
+	}
+	// Unlike Vector/ChunkVector (whose presence in the byte stream is
+	// controlled by whether the caller supplied a destination Index to
+	// Open), BM25 is always loaded unconditionally on read — so it must
+	// always be written, even if empty, to keep the two sides in sync.
+	bm25Idx := s.BM25
+	if bm25Idx == nil {
+		bm25Idx = bm25.New()
+	}
+	if err := bm25Idx.Save(w); err != nil {
+		return fmt.Errorf("save bm25 index: %w", err)
 	}
 	return nil
 }
@@ -433,5 +449,10 @@ func readFrom(r io.Reader, noteIdx, chunkIdx vector.Index) (*Store, error) {
 		}
 		s.ChunkVector = chunkIdx
 	}
+	bm25Idx := bm25.New()
+	if err := bm25Idx.Load(r); err != nil {
+		return nil, fmt.Errorf("load bm25 index: %w", err)
+	}
+	s.BM25 = bm25Idx
 	return s, nil
 }

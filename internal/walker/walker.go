@@ -55,6 +55,10 @@ type NoteResult struct {
 	FileHash  [32]byte
 	Unchanged bool
 	Title     string
+	// BodyText is the note's chunked body text rejoined into one string
+	// (frontmatter already stripped) — indexed into the BM25 keyword
+	// index. Not persisted itself; only its derived postings are.
+	BodyText   string
 	NoteVector []float32
 	Chunks     []ChunkResult
 	WikiLinks  []parser.WikiLink
@@ -298,6 +302,12 @@ func (w *Walker) parseAndEmbed(relPath, absPath string, fileHash [32]byte) NoteR
 	note := parser.Parse(content)
 	result.Title = note.Title
 	result.WikiLinks = note.WikiLinks
+
+	chunkTexts := make([]string, len(note.Chunks))
+	for i, c := range note.Chunks {
+		chunkTexts[i] = c.Text
+	}
+	result.BodyText = strings.Join(chunkTexts, "\n\n")
 
 	if w.emb == nil {
 		return result
