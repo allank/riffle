@@ -12,17 +12,18 @@ build: fetch-model
 test:
 	$(GO) test ./...
 
-# Downloads all-MiniLM-L6-v2 ONNX model + tokenizer from HuggingFace.
+# Downloads BAAI/bge-small-en-v1.5 safetensors weights + tokenizer from HuggingFace.
+# Run via the pure-Go forward pass in internal/embedder — no ONNX Runtime, no CGo.
 # tokenizer.json is placed in both locations:
 #   internal/embedder/model/  — required by the //go:embed directive in embedded.go
 #   internal/tokenizer/data/  — required by the tokenizer package tests
 fetch-model:
-	@if [ ! -f internal/embedder/model/model.onnx ] || [ ! -f internal/embedder/model/tokenizer.json ]; then \
-		echo "Downloading ONNX model (~90MB)..."; \
+	@if [ ! -f internal/embedder/model/model.safetensors ] || [ ! -f internal/embedder/model/tokenizer.json ]; then \
+		echo "Downloading BGE-small-en-v1.5 weights (~127MB)..."; \
 		mkdir -p internal/embedder/model internal/tokenizer/data; \
-		curl -fsSL "https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/onnx/model.onnx" \
-			-o internal/embedder/model/model.onnx; \
-		curl -fsSL "https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/tokenizer.json" \
+		curl -fsSL "https://huggingface.co/BAAI/bge-small-en-v1.5/resolve/main/model.safetensors" \
+			-o internal/embedder/model/model.safetensors; \
+		curl -fsSL "https://huggingface.co/BAAI/bge-small-en-v1.5/resolve/main/tokenizer.json" \
 			-o internal/embedder/model/tokenizer.json; \
 		cp internal/embedder/model/tokenizer.json internal/tokenizer/data/tokenizer.json; \
 	fi

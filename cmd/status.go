@@ -82,10 +82,10 @@ func runStatus(cmd *cobra.Command, args []string) error {
 	if writer.IsTTY() {
 		if pretty {
 			output.WritePrettyStatus(os.Stdout, indexPath, int(s.Header.DirCount), sizeMB,
-				0, s.ExtList, true, "all-MiniLM-L6-v2", buildTime)
+				0, s.ExtList, true, s.Model, buildTime)
 		} else {
 			output.WriteStatusLLM(os.Stdout, indexPath, int(s.Header.DirCount), sizeMB,
-				0, s.ExtList, true, "all-MiniLM-L6-v2", buildTime)
+				0, s.ExtList, true, s.Model, buildTime)
 		}
 	} else {
 		payload := map[string]any{
@@ -95,7 +95,7 @@ func runStatus(cmd *cobra.Command, args []string) error {
 			"index_size_mb":     sizeMB,
 			"extensions":        s.ExtList,
 			"relative_paths":    true,
-			"embedding_model":   "all-MiniLM-L6-v2",
+			"embedding_model":   s.Model,
 			"last_built":        buildTime,
 		}
 		writer.WriteSuccess("", payload)

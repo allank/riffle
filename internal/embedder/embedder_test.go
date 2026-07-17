@@ -11,25 +11,25 @@ import (
 
 func skipIfNoModel(t *testing.T) {
 	t.Helper()
-	if _, err := os.Stat("model/model.onnx"); os.IsNotExist(err) {
-		t.Skip("model/model.onnx not present; run make fetch-model")
+	if _, err := os.Stat("model/model.safetensors"); os.IsNotExist(err) {
+		t.Skip("model/model.safetensors not present; run make fetch-model")
 	}
 }
 
 func TestEmbedDimensions(t *testing.T) {
 	skipIfNoModel(t)
-	emb, err := embedder.NewONNX("model/model.onnx", "../tokenizer/data/tokenizer.json")
+	emb, err := embedder.New("model/model.safetensors", "../tokenizer/data/tokenizer.json")
 	require.NoError(t, err)
 	defer emb.Close()
 
 	vec, err := emb.Embed("hello world")
 	require.NoError(t, err)
-	assert.Len(t, vec, 384, "all-MiniLM-L6-v2 outputs 384-dim vectors")
+	assert.Len(t, vec, 384, "bge-small-en-v1.5 outputs 384-dim vectors")
 }
 
 func TestEmbedNormalized(t *testing.T) {
 	skipIfNoModel(t)
-	emb, err := embedder.NewONNX("model/model.onnx", "../tokenizer/data/tokenizer.json")
+	emb, err := embedder.New("model/model.safetensors", "../tokenizer/data/tokenizer.json")
 	require.NoError(t, err)
 	defer emb.Close()
 
@@ -45,7 +45,7 @@ func TestEmbedNormalized(t *testing.T) {
 
 func TestEmbedSimilarTextsCloser(t *testing.T) {
 	skipIfNoModel(t)
-	emb, err := embedder.NewONNX("model/model.onnx", "../tokenizer/data/tokenizer.json")
+	emb, err := embedder.New("model/model.safetensors", "../tokenizer/data/tokenizer.json")
 	require.NoError(t, err)
 	defer emb.Close()
 

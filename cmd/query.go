@@ -10,6 +10,7 @@ import (
 	"github.com/allank/murli"
 	murlicobra "github.com/allank/murli/cobra"
 	"github.com/allank/riffle/internal/config"
+	"github.com/allank/riffle/internal/embedder"
 	"github.com/allank/riffle/internal/output"
 	"github.com/allank/riffle/internal/store"
 	"github.com/allank/riffle/internal/vector"
@@ -92,6 +93,10 @@ func runQuery(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	defer emb.Close()
+
+	if s.ModelMismatch(embedder.ModelName) {
+		return fmt.Errorf("index was built with model %q, this binary embeds with %q — run riffle index --full to rebuild", s.Model, embedder.ModelName)
+	}
 
 	vec, err := emb.Embed(queryText)
 	if err != nil {

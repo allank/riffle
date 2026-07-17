@@ -27,6 +27,7 @@ func TestRoundtrip(t *testing.T) {
 	h2 := merkle.FileHash("b.md", mtime, 200)
 
 	s := store.New("/tmp/root", []string{".md"})
+	s.SetModel("bge-small-en-v1.5")
 	s.AddNode(store.Node{
 		RelPath:    "security/oauth2",
 		MerkleHash: h1,
@@ -48,9 +49,34 @@ func TestRoundtrip(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, uint32(2), loaded.Header.DirCount)
 	assert.Equal(t, []string{".md"}, loaded.ExtList)
+	assert.Equal(t, "bge-small-en-v1.5", loaded.Model)
 	assert.Equal(t, "security/oauth2", loaded.Nodes[0].RelPath)
 	assert.Equal(t, "projects/auth", loaded.Nodes[1].RelPath)
 	assert.Equal(t, [32]byte{0xAB}, loaded.Header.RootHash)
+}
+
+func TestOpenRejectsUnsupportedVersion(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "index.bin")
+
+	s := store.New("/tmp/root", []string{".md"})
+	s.SetModel("bge-small-en-v1.5")
+	idx, err := vector.New(4, 5)
+	require.NoError(t, err)
+	s.Vector = idx
+	require.NoError(t, s.Save(path))
+
+	// Corrupt the on-disk version field (bytes 4-5, right after the 4-byte
+	// magic) to simulate a file written by an older/newer build.
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err)
+	raw[4] = 0xFF
+	raw[5] = 0xFF
+	require.NoError(t, os.WriteFile(path, raw, 0644))
+
+	_, err = store.Open(path, vector.NewFlat(4))
+	require.Error(t, err)
+	assert.ErrorIs(t, err, store.ErrUnsupportedVersion)
 }
 
 func TestAtomicWrite(t *testing.T) {

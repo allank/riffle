@@ -17,8 +17,10 @@ import (
 	"github.com/allank/murli"
 	murlicobra "github.com/allank/murli/cobra"
 	"github.com/allank/riffle/internal/config"
+	"github.com/allank/riffle/internal/embedder"
 	"github.com/allank/riffle/internal/indexer"
 	"github.com/allank/riffle/internal/mcpserver"
+	"github.com/allank/riffle/internal/store"
 	"github.com/allank/riffle/internal/watcher"
 )
 
@@ -82,12 +84,24 @@ func runWatch(cmd *cobra.Command, args []string) error {
 		MaxDepth: cfg.Depth,
 	})
 	if err := mgr.Load(); err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
+		// A missing index, or one written by a build this binary can't
+		// read (an older/newer format version — see store.ErrUnsupportedVersion),
+		// are both resolved the same way: build fresh from scratch.
+		if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, store.ErrUnsupportedVersion) {
 			return fmt.Errorf("load index: %w", err)
 		}
-		log.Println("No existing index — building initial index...")
+		log.Println("No usable existing index — building initial index...")
 		if err := mgr.Reindex(cmd.Context(), false); err != nil {
 			return fmt.Errorf("initial index: %w", err)
+		}
+	} else if mgr.Status().Model != embedder.ModelName {
+		// The index loaded fine, but was built with a different embedding
+		// model — its vectors aren't comparable to what this binary would
+		// produce. Reindex forces a full re-embed for exactly this case
+		// (see internal/indexer.Manager.Reindex).
+		log.Printf("Index was built with model %q, this binary embeds with %q — rebuilding...", mgr.Status().Model, embedder.ModelName)
+		if err := mgr.Reindex(cmd.Context(), false); err != nil {
+			return fmt.Errorf("rebuild index: %w", err)
 		}
 	}
 

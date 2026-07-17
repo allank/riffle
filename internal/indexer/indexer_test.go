@@ -51,7 +51,7 @@ func TestManagerReindex(t *testing.T) {
 	st := mgr.Status()
 	assert.Equal(t, 4, st.Dirs) // 2 container dirs (security, projects) + 2 leaf dirs with .md files
 	assert.Equal(t, []string{".md"}, st.Ext)
-	assert.Equal(t, "all-MiniLM-L6-v2", st.Model)
+	assert.Equal(t, "bge-small-en-v1.5", st.Model)
 	assert.NotEmpty(t, st.Built)
 	assert.NotEmpty(t, st.Index)
 }

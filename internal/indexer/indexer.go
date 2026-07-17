@@ -89,6 +89,14 @@ func (m *Manager) Reindex(ctx context.Context, full bool) error {
 	if full {
 		existing = nil
 	}
+	// An index built with a different embedding model has vectors that
+	// aren't comparable to what the current model would produce. Treat it
+	// the same as no existing index — this forces every node to be seen
+	// as dirty (see walker.IsUnchanged below), i.e. a full re-embed,
+	// without erroring or requiring the caller to know to pass --full.
+	if existing.ModelMismatch(embedder.ModelName) {
+		existing = nil
+	}
 	var exts []string
 	if existing != nil {
 		exts = existing.ExtList
@@ -121,6 +129,7 @@ func (m *Manager) Reindex(ctx context.Context, full bool) error {
 	results, errs := w.Walk(ctx)
 
 	newStore := store.New(m.root, exts)
+	newStore.SetModel(embedder.ModelName)
 	idx, err := vector.New(384, 1000)
 	if err != nil {
 		return err
@@ -244,7 +253,7 @@ func (m *Manager) Status() Status {
 		Size:  size,
 		Stale: 0,
 		Ext:   s.ExtList,
-		Model: "all-MiniLM-L6-v2",
+		Model: s.Model,
 		Built: built,
 	}
 }

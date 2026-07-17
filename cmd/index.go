@@ -14,6 +14,7 @@ import (
 	"github.com/allank/murli"
 	murlicobra "github.com/allank/murli/cobra"
 	"github.com/allank/riffle/internal/config"
+	"github.com/allank/riffle/internal/embedder"
 	"github.com/allank/riffle/internal/output"
 	"github.com/allank/riffle/internal/store"
 	"github.com/allank/riffle/internal/vector"
@@ -96,11 +97,16 @@ func runIndex(cmd *cobra.Command, args []string) error {
 	}
 	defer emb.Close()
 
-	// Load existing store for incremental hashing.
+	// Load existing store for incremental hashing. An index built with a
+	// different embedding model (or an unsupported format version) has
+	// vectors that aren't comparable to what the current model would
+	// produce — treat it the same as no existing index, forcing every
+	// node to be seen as dirty (see IsUnchanged below), i.e. a full
+	// re-embed, without erroring or requiring the caller to pass --full.
 	var existing *store.Store
 	if !full {
 		if idx, err := vector.New(384, 0); err == nil {
-			if s, err := store.Open(indexPath, idx); err == nil {
+			if s, err := store.Open(indexPath, idx); err == nil && !s.ModelMismatch(embedder.ModelName) {
 				existing = s
 			}
 		}
@@ -126,6 +132,7 @@ func runIndex(cmd *cobra.Command, args []string) error {
 	results, errs := w.Walk(cmd.Context())
 
 	newStore := store.New(root, cfg.Ext)
+	newStore.SetModel(embedder.ModelName)
 	idx, err := vector.New(384, 1000)
 	if err != nil {
 		return err

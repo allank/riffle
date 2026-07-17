@@ -8,11 +8,10 @@ require (
 	github.com/fsnotify/fsnotify v1.10.0
 	github.com/spf13/cobra v1.10.2
 	github.com/stretchr/testify v1.11.1
-	github.com/yalue/onnxruntime_go v1.29.0
 )
 
 require (
-	github.com/allank/murli v0.0.0-20260523084227-f4072888e6eb // indirect
+	github.com/allank/murli v0.0.0-20260523084227-f4072888e6eb
 	github.com/aymanbagabas/go-osc52/v2 v2.0.1 // indirect
 	github.com/charmbracelet/colorprofile v0.2.3-0.20250311203215-f60798e515dc // indirect
 	github.com/charmbracelet/x/ansi v0.10.1 // indirect
@@ -28,7 +27,7 @@ require (
 	github.com/rivo/uniseg v0.4.7 // indirect
 	github.com/spf13/pflag v1.0.9 // indirect
 	github.com/xo/terminfo v0.0.0-20220910002029-abceb7e1c41e // indirect
-	golang.org/x/exp v0.0.0-20231006140011-7918f672742d // indirect
 	golang.org/x/sys v0.36.0 // indirect
+	gonum.org/v1/gonum v0.15.0
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 )
