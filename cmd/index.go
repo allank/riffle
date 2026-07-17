@@ -193,6 +193,8 @@ func runIndex(cmd *cobra.Command, args []string) error {
 
 	writer := murlicobra.NewWriter(cmd)
 
+	indexbuild.ComputeCrossNoteHygiene(newStore)
+
 	if err := newStore.Save(indexPath); err != nil {
 		return fmt.Errorf("save index: %w", err)
 	}

@@ -231,7 +231,8 @@ func (s *Server) callStatus() (any, *jsonRPCError) {
 		"ext":    st.Ext,
 		"model":  st.Model,
 		"built":  st.Built,
-		"mode":  s.modeFunc(),
+		"mode":    s.modeFunc(),
+		"hygiene": st.Hygiene.ToMap(),
 	}
 	text, _ := json.Marshal(payload)
 	return map[string]any{

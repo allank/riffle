@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
+
+	"github.com/allank/riffle/internal/indexbuild"
 )
 
 type QueryResult struct {
@@ -65,10 +67,52 @@ func WriteIndexLLM(w io.Writer, path string, changed, skipped int, exts []string
 		path, changed, skipped, strings.Join(exts, ","), durSecs)
 }
 
+// StatusInfo bundles riffle status's display fields — extracted after
+// WriteStatusLLM/WritePrettyStatus's positional parameter list grew past
+// the point of readability (10 values of similar-looking types).
+type StatusInfo struct {
+	IndexPath  string
+	Notes      int
+	Chunks     int
+	SizeMB     float64
+	Stale      int
+	Extensions []string
+	Relative   bool
+	Model      string
+	BuiltAt    string
+	Hygiene    indexbuild.HygieneCounts
+}
+
 // WriteStatusLLM writes the LLM-mode status line.
-func WriteStatusLLM(w io.Writer, indexPath string, notes, chunks int, sizeMB float64, stale int, exts []string, relative bool, model string, buildTime string) {
-	fmt.Fprintf(w, "index=%s notes=%d chunks=%d size=%.1fMB stale=%d ext=%s relative=%v model=%s built=%s\n",
-		indexPath, notes, chunks, sizeMB, stale, strings.Join(exts, ","), relative, model, buildTime)
+func WriteStatusLLM(w io.Writer, info StatusInfo) {
+	fmt.Fprintf(w, "index=%s notes=%d chunks=%d size=%.1fMB stale=%d ext=%s relative=%v model=%s built=%s hygiene=%s\n",
+		info.IndexPath, info.Notes, info.Chunks, info.SizeMB, info.Stale, strings.Join(info.Extensions, ","),
+		info.Relative, info.Model, info.BuiltAt, hygieneLLM(info.Hygiene))
+}
+
+// hygieneLLM renders hygiene counts as compact key=value pairs, matching
+// the rest of the LLM-mode line's format. Zero-count flags are omitted
+// to keep a healthy vault's status line short.
+func hygieneLLM(h indexbuild.HygieneCounts) string {
+	if h.TotalNotes == 0 {
+		return "n/a"
+	}
+	var parts []string
+	add := func(name string, n int) {
+		if n > 0 {
+			parts = append(parts, fmt.Sprintf("%s=%d", name, n))
+		}
+	}
+	add("isolated", h.Isolated)
+	add("untagged", h.Untagged)
+	add("no-frontmatter", h.NoFrontmatter)
+	add("short", h.Short)
+	add("broken-link", h.BrokenLink)
+	add("stub", h.Stub)
+	if len(parts) == 0 {
+		return "clean"
+	}
+	return strings.Join(parts, ",")
 }
 
 // Pretty styles (Lip Gloss)
@@ -105,20 +149,36 @@ func truncateSnippet(s string, maxLen int) string {
 	return s[:maxLen] + "…"
 }
 
-// WritePrettyStatus renders human-readable index stats.
-func WritePrettyStatus(w io.Writer, indexPath string, notes, chunks int, sizeMB float64, stale int, exts []string, relative bool, model string, buildTime string) {
+// WritePrettyStatus renders human-readable index stats, including a
+// vault-level hygiene summary (count and percentage per flag) — purely
+// informational, never a warning that something needs fixing.
+func WritePrettyStatus(w io.Writer, info StatusInfo) {
 	label := lipgloss.NewStyle().Bold(true)
 	row := func(k, v string) {
 		fmt.Fprintf(w, " %-24s %s\n", label.Render(k), v)
 	}
-	fmt.Fprintf(w, "\n Index: %s\n %s\n", indexPath, strings.Repeat("─", 37))
-	row("Notes indexed", fmt.Sprintf("%d", notes))
-	row("Chunks indexed", fmt.Sprintf("%d", chunks))
-	row("Stale entries", fmt.Sprintf("%d", stale))
-	row("Index size", fmt.Sprintf("%.1f MB", sizeMB))
-	row("Extensions", strings.Join(exts, ", "))
-	row("Relative paths", fmt.Sprintf("%v", relative))
-	row("Embedding model", model)
-	row("Last built", buildTime)
+	fmt.Fprintf(w, "\n Index: %s\n %s\n", info.IndexPath, strings.Repeat("─", 37))
+	row("Notes indexed", fmt.Sprintf("%d", info.Notes))
+	row("Chunks indexed", fmt.Sprintf("%d", info.Chunks))
+	row("Stale entries", fmt.Sprintf("%d", info.Stale))
+	row("Index size", fmt.Sprintf("%.1f MB", info.SizeMB))
+	row("Extensions", strings.Join(info.Extensions, ", "))
+	row("Relative paths", fmt.Sprintf("%v", info.Relative))
+	row("Embedding model", info.Model)
+	row("Last built", info.BuiltAt)
 	fmt.Fprintln(w)
+
+	if info.Hygiene.TotalNotes > 0 {
+		fmt.Fprintf(w, " %s\n %s\n", label.Render("Hygiene"), strings.Repeat("─", 37))
+		hygieneRow := func(name string, n int) {
+			row(name, fmt.Sprintf("%d (%.0f%%)", n, info.Hygiene.Percentage(n)))
+		}
+		hygieneRow("Isolated", info.Hygiene.Isolated)
+		hygieneRow("Untagged", info.Hygiene.Untagged)
+		hygieneRow("No frontmatter", info.Hygiene.NoFrontmatter)
+		hygieneRow("Short (<100 words)", info.Hygiene.Short)
+		hygieneRow("Broken links", info.Hygiene.BrokenLink)
+		hygieneRow("Stub", info.Hygiene.Stub)
+		fmt.Fprintln(w)
+	}
 }

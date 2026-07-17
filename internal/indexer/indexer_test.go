@@ -60,6 +60,48 @@ func TestManagerReindex(t *testing.T) {
 	assert.NotEmpty(t, st.Index)
 }
 
+func TestManagerReindexComputesHygiene(t *testing.T) {
+	root := t.TempDir()
+	write := func(relPath, content string) {
+		abs := filepath.Join(root, relPath)
+		require.NoError(t, os.MkdirAll(filepath.Dir(abs), 0755))
+		require.NoError(t, os.WriteFile(abs, []byte(content), 0644))
+	}
+
+	// A: tagged, has frontmatter, links out to B — not isolated (has an
+	// outbound link), not untagged/no-frontmatter. 210 words comfortably
+	// clears both the short (100) and stub (200) word thresholds.
+	write("notes/a.md", "---\ntags: [reference]\n---\n\n# Note A\n\n"+
+		strings.Repeat("word ", 210)+" See [[b]] for more.")
+
+	// B: no frontmatter, no tags, no outbound links, very short — but A
+	// links to it, so it has an inbound link and isn't isolated. Short
+	// and stub both apply (well under 100 words, no outbound links).
+	write("notes/b.md", "# Note B\n\nBrief.")
+
+	// C: nothing points to it and it points nowhere — isolated. No
+	// outbound links, so it must also clear 200 words itself or it would
+	// additionally (correctly) count as stub, muddying this test's count.
+	write("notes/c.md", "# Note C\n\n"+strings.Repeat("word ", 210))
+
+	// D: has a wikilink target that resolves to no known note. Has an
+	// outbound link (even though broken), so stub doesn't apply; 210
+	// words clears short.
+	write("notes/d.md", "# Note D\n\n"+strings.Repeat("word ", 210)+" See [[NonexistentNote]] for details.")
+
+	mgr := indexer.New(root, &mockEmbedder{})
+	require.NoError(t, mgr.Reindex(context.Background(), false))
+
+	h := mgr.Status().Hygiene
+	assert.Equal(t, 4, h.TotalNotes)
+	assert.Equal(t, 1, h.Isolated, "only C has neither inbound nor outbound links")
+	assert.Equal(t, 3, h.Untagged, "B, C, D have no tags")
+	assert.Equal(t, 3, h.NoFrontmatter, "B, C, D have no frontmatter block")
+	assert.Equal(t, 1, h.Short, "only B's body is under 100 words")
+	assert.Equal(t, 1, h.Stub, "only B has no outbound links and is under 200 words")
+	assert.Equal(t, 1, h.BrokenLink, "only D links to a note that doesn't exist")
+}
+
 func TestManagerQuery(t *testing.T) {
 	vault := makeVault(t)
 	mgr := indexer.New(vault, &mockEmbedder{})

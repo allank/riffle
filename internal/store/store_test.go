@@ -30,16 +30,28 @@ func TestRoundtrip(t *testing.T) {
 	s := store.New("/tmp/root", []string{".md"})
 	s.SetModel("bge-small-en-v1.5")
 	s.AddNode(store.Node{
-		RelPath:    "security/oauth2/token.md",
-		MerkleHash: h1,
-		VectorID:   0,
-		MTime:      mtime.Unix(),
+		RelPath:        "security/oauth2/token.md",
+		MerkleHash:     h1,
+		VectorID:       0,
+		MTime:          mtime.Unix(),
+		Tags:           []string{"security", "oauth"},
+		HasFrontmatter: true,
+		Hygiene: store.HygieneFlags{
+			BrokenLink: true,
+			Short:      true,
+		},
 	})
 	s.AddNode(store.Node{
 		RelPath:    "projects/auth/readme.md",
 		MerkleHash: h2,
 		VectorID:   1,
 		MTime:      mtime.Unix(),
+		Hygiene: store.HygieneFlags{
+			Isolated:      true,
+			Untagged:      true,
+			NoFrontmatter: true,
+			Stub:          true,
+		},
 	})
 	s.SetRootHash([32]byte{0xAB})
 	s.Vector = noteIdx
@@ -89,6 +101,14 @@ func TestRoundtrip(t *testing.T) {
 	assert.Equal(t, "security/oauth2/token.md", loaded.Nodes[0].RelPath)
 	assert.Equal(t, "projects/auth/readme.md", loaded.Nodes[1].RelPath)
 	assert.Equal(t, [32]byte{0xAB}, loaded.Header.RootHash)
+
+	assert.ElementsMatch(t, []string{"security", "oauth"}, loaded.Nodes[0].Tags)
+	assert.True(t, loaded.Nodes[0].HasFrontmatter)
+	assert.Equal(t, store.HygieneFlags{BrokenLink: true, Short: true}, loaded.Nodes[0].Hygiene)
+
+	assert.Empty(t, loaded.Nodes[1].Tags)
+	assert.False(t, loaded.Nodes[1].HasFrontmatter)
+	assert.Equal(t, store.HygieneFlags{Isolated: true, Untagged: true, NoFrontmatter: true, Stub: true}, loaded.Nodes[1].Hygiene)
 
 	require.Len(t, loaded.Chunks, 2)
 	assert.Equal(t, uint32(0), loaded.Chunks[0].NoteID)

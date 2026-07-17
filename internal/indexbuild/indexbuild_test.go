@@ -3,15 +3,73 @@ package indexbuild_test
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/allank/riffle/internal/bm25"
 	"github.com/allank/riffle/internal/indexbuild"
 	"github.com/allank/riffle/internal/store"
 	"github.com/allank/riffle/internal/vector"
+	"github.com/allank/riffle/internal/walker"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// TestAddNoteHygieneWordCountIndependentOfEmbeddingSuccess guards against
+// a real bug found in review: word count for hygiene must come from
+// BodyText (populated unconditionally by the walker), not from summing
+// r.Chunks[].WordCount — Chunks only contains chunks whose embedding
+// succeeded, so a note with a long body but zero successfully-embedded
+// chunks (e.g. every embed call errored) would otherwise be silently
+// undercounted and wrongly flagged Short/Stub regardless of its actual
+// length.
+func TestAddNoteHygieneWordCountIndependentOfEmbeddingSuccess(t *testing.T) {
+	newStore := store.New("/vault", []string{".md"})
+	noteIdx, err := vector.New(4, 0)
+	require.NoError(t, err)
+	chunkIdx, err := vector.New(4, 0)
+	require.NoError(t, err)
+	idx := indexbuild.Indexes{Note: noteIdx, Chunk: chunkIdx, BM25: bm25.New()}
+
+	longBody := strings.Repeat("word ", 250) // well over both the 100 (short) and 200 (stub) thresholds
+	r := walker.NoteResult{
+		RelPath:  "long-but-unembedded.md",
+		BodyText: longBody,
+		Chunks:   nil, // simulates every chunk's Embed() call failing
+	}
+	indexbuild.AddNote(newStore, idx, r)
+
+	require.Len(t, newStore.Nodes, 1)
+	h := newStore.Nodes[0].Hygiene
+	assert.False(t, h.Short, "a 250-word body must not be flagged short just because no chunk embedded successfully")
+	assert.False(t, h.Stub, "a 250-word body must not be flagged stub just because no chunk embedded successfully")
+}
+
+func TestHygieneCountsPercentage(t *testing.T) {
+	h := indexbuild.HygieneCounts{TotalNotes: 8, Isolated: 2}
+	assert.InDelta(t, 25.0, h.Percentage(h.Isolated), 0.001)
+	assert.InDelta(t, 0.0, h.Percentage(0), 0.001)
+
+	empty := indexbuild.HygieneCounts{}
+	assert.Zero(t, empty.Percentage(0), "no notes should report 0%, not NaN")
+}
+
+func TestHygieneCountsToMapIncludesCountAndPercentage(t *testing.T) {
+	h := indexbuild.HygieneCounts{TotalNotes: 4, Isolated: 1, Untagged: 2, Short: 1}
+	m := h.ToMap()
+
+	assert.Equal(t, 4, m["total_notes"])
+
+	isolated, ok := m["isolated"].(map[string]any)
+	require.True(t, ok, "each flag should be a nested {count, percentage} object")
+	assert.Equal(t, 1, isolated["count"])
+	assert.InDelta(t, 25.0, isolated["percentage"], 0.001)
+
+	untagged, ok := m["untagged"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, 2, untagged["count"])
+	assert.InDelta(t, 50.0, untagged["percentage"], 0.001)
+}
 
 // fixedEmbedder returns the same vector for every input — Query only
 // needs one query embedding, so a real (or content-sensitive mock)

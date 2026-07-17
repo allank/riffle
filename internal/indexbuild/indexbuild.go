@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/allank/riffle/internal/bm25"
 	"github.com/allank/riffle/internal/embedder"
@@ -40,17 +41,31 @@ type Indexes struct {
 
 // AddNote appends a freshly parsed-and-embedded note, its chunks, and its
 // wikilinks to newStore, registering each chunk's vector, the note's
-// summary vector, and its body text in the corresponding idx member.
+// summary vector, and its body text in the corresponding idx member. The
+// note's local hygiene flags (untagged, no-frontmatter, short, stub) are
+// computed here since they depend only on this note's own content;
+// isolated/broken-link depend on other notes too and are set later by
+// ComputeCrossNoteHygiene.
 func AddNote(newStore *store.Store, idx Indexes, r walker.NoteResult) {
 	var noteVID uint32
 	if r.NoteVector != nil {
 		noteVID = uint32(idx.Note.Len())
 		_ = idx.Note.Add(uint64(noteVID), r.NoteVector)
 	}
+	// Word count for hygiene comes from BodyText, not from summing
+	// r.Chunks[].WordCount — r.Chunks only contains chunks whose
+	// embedding succeeded (and is empty entirely when there's no
+	// embedder, e.g. some walker tests), so it silently undercounts on
+	// any embedding failure. BodyText is built from every parsed chunk
+	// unconditionally, so hygiene never depends on the embedder working.
+	wordCount := len(strings.Fields(r.BodyText))
 	newStore.AddNode(store.Node{
-		RelPath:    r.RelPath,
-		MerkleHash: r.FileHash,
-		VectorID:   noteVID,
+		RelPath:        r.RelPath,
+		MerkleHash:     r.FileHash,
+		VectorID:       noteVID,
+		Tags:           r.Tags,
+		HasFrontmatter: r.HasFrontmatter,
+		Hygiene:        localHygiene(r.Tags, r.HasFrontmatter, wordCount, len(r.WikiLinks)),
 	})
 	noteID := uint32(len(newStore.Nodes) - 1)
 
@@ -74,10 +89,14 @@ func AddNote(newStore *store.Store, idx Indexes, r walker.NoteResult) {
 	}
 }
 
-// CarryOverNote copies an unchanged note's record, chunks, wikilinks, and
-// BM25 postings from existing into newStore, remapping vector/note IDs
-// into the freshly built idx (a full reindex still swaps in fresh
-// instances, so old IDs aren't valid in the new ones).
+// CarryOverNote copies an unchanged note's record, chunks, wikilinks,
+// BM25 postings, and local hygiene flags from existing into newStore,
+// remapping vector/note IDs into the freshly built idx (a full reindex
+// still swaps in fresh instances, so old IDs aren't valid in the new
+// ones). Local hygiene flags are copied rather than recomputed — an
+// unchanged note's own content hasn't changed — but Isolated/BrokenLink
+// still get overwritten for every note (changed or not) by
+// ComputeCrossNoteHygiene, since those depend on other notes too.
 func CarryOverNote(existing *store.Store, relPath string, newStore *store.Store, idx Indexes) {
 	oldNode, ok := existing.NodeByPath(relPath)
 	if !ok {
@@ -93,10 +112,13 @@ func CarryOverNote(existing *store.Store, relPath string, newStore *store.Store,
 		}
 	}
 	newStore.AddNode(store.Node{
-		RelPath:    oldNode.RelPath,
-		MerkleHash: oldNode.MerkleHash,
-		VectorID:   noteVID,
-		MTime:      oldNode.MTime,
+		RelPath:        oldNode.RelPath,
+		MerkleHash:     oldNode.MerkleHash,
+		VectorID:       noteVID,
+		MTime:          oldNode.MTime,
+		Tags:           oldNode.Tags,
+		HasFrontmatter: oldNode.HasFrontmatter,
+		Hygiene:        oldNode.Hygiene,
 	})
 	noteID := uint32(len(newStore.Nodes) - 1)
 
@@ -125,6 +147,145 @@ func CarryOverNote(existing *store.Store, relPath string, newStore *store.Store,
 	if idx.BM25 != nil && existing.BM25 != nil {
 		idx.BM25.CopyDocument(noteID, existing.BM25, uint32(oldNodeIdx))
 	}
+}
+
+// localHygiene computes the hygiene flags derivable from a single note's
+// own content, without reference to any other note. Isolated and
+// BrokenLink aren't set here — see ComputeCrossNoteHygiene.
+func localHygiene(tags []string, hasFrontmatter bool, wordCount, outboundLinks int) store.HygieneFlags {
+	return store.HygieneFlags{
+		Untagged:      len(tags) == 0,
+		NoFrontmatter: !hasFrontmatter,
+		Short:         wordCount < 100,
+		Stub:          outboundLinks == 0 && wordCount < 200,
+	}
+}
+
+// ComputeCrossNoteHygiene sets Isolated and BrokenLink on every note in
+// s — the two hygiene signals that depend on other notes, so they can't
+// be computed per-note at AddNote/CarryOverNote time. Called once, after
+// every note in a Reindex pass has been added or carried over, right
+// before Save — cheap (one pass over already-in-memory Nodes/WikiLinks,
+// no re-parsing or re-embedding), so it doesn't threaten the incremental
+// cost guarantee that governs the expensive part of reindexing.
+//
+// Wikilink targets are resolved by filename (Obsidian's convention: a
+// bare [[Note Title]] matches a note whose filename, without extension,
+// is "Note Title") rather than by a separately-tracked note title —
+// deliberately approximate for Phase 1: a link with a `#heading` anchor
+// or a display-path prefix that doesn't exactly match a filename will be
+// flagged broken even if a human reader would resolve it correctly. A
+// second approximation from the same root cause: two notes sharing a
+// filename in different directories (e.g. projects/readme.md and
+// docs/readme.md) resolve to the same key, so a link to one can't be
+// distinguished from a link to the other — inbound counts and broken-
+// link detection both collapse across the collision. Hygiene is
+// informational, not authoritative, so both trade-offs are accepted
+// rather than building real link resolution (which needs Phase 2's
+// actual graph layer) here.
+func ComputeCrossNoteHygiene(s *store.Store) {
+	resolvable := make(map[string]bool, len(s.Nodes))
+	for _, n := range s.Nodes {
+		resolvable[noteKey(n.RelPath)] = true
+	}
+
+	inboundCount := make(map[string]int)
+	outboundByNote := make(map[uint32]int, len(s.Nodes))
+	brokenByNote := make(map[uint32]bool)
+	for _, l := range s.WikiLinks {
+		outboundByNote[l.NoteID]++
+		key := strings.ToLower(strings.TrimSpace(l.Target))
+		if resolvable[key] {
+			inboundCount[key]++
+		} else {
+			brokenByNote[l.NoteID] = true
+		}
+	}
+
+	for i := range s.Nodes {
+		noteID := uint32(i)
+		key := noteKey(s.Nodes[i].RelPath)
+		s.Nodes[i].Hygiene.Isolated = outboundByNote[noteID] == 0 && inboundCount[key] == 0
+		s.Nodes[i].Hygiene.BrokenLink = brokenByNote[noteID]
+	}
+}
+
+// noteKey is a note's wikilink-resolution key: its filename, without
+// extension, lowercased.
+func noteKey(relPath string) string {
+	base := filepath.Base(relPath)
+	return strings.ToLower(strings.TrimSuffix(base, filepath.Ext(base)))
+}
+
+// HygieneCounts is a vault-level count of notes carrying each hygiene
+// flag — the basis for riffle status's hygiene summary.
+type HygieneCounts struct {
+	TotalNotes    int
+	Isolated      int
+	Untagged      int
+	NoFrontmatter int
+	Short         int
+	BrokenLink    int
+	Stub          int
+}
+
+// Percentage returns what fraction of notes carry a given count, as a
+// 0-100 float — 0 if there are no notes at all, rather than NaN.
+func (h HygieneCounts) Percentage(count int) float64 {
+	if h.TotalNotes == 0 {
+		return 0
+	}
+	return float64(count) / float64(h.TotalNotes) * 100
+}
+
+// ToMap renders the counts (with each flag's percentage of total notes)
+// as a JSON-friendly map — shared by every hygiene-reporting surface
+// (riffle status's plain-mode payload, and both MCP status tools) so the
+// field-name mapping and count/percentage pairing are written once.
+func (h HygieneCounts) ToMap() map[string]any {
+	flag := func(count int) map[string]any {
+		return map[string]any{"count": count, "percentage": h.Percentage(count)}
+	}
+	return map[string]any{
+		"total_notes":    h.TotalNotes,
+		"isolated":       flag(h.Isolated),
+		"untagged":       flag(h.Untagged),
+		"no_frontmatter": flag(h.NoFrontmatter),
+		"short":          flag(h.Short),
+		"broken_link":    flag(h.BrokenLink),
+		"stub":           flag(h.Stub),
+	}
+}
+
+// SummarizeHygiene aggregates per-note hygiene flags into vault-level
+// counts. Shared between indexer.Manager.Status and cmd/status.go so the
+// two independent Status-shaped implementations (see AddNote/
+// CarryOverNote's doc comments for why they're independent) don't
+// duplicate this the way earlier tickets' build logic did before being
+// extracted here.
+func SummarizeHygiene(s *store.Store) HygieneCounts {
+	c := HygieneCounts{TotalNotes: len(s.Nodes)}
+	for _, n := range s.Nodes {
+		if n.Hygiene.Isolated {
+			c.Isolated++
+		}
+		if n.Hygiene.Untagged {
+			c.Untagged++
+		}
+		if n.Hygiene.NoFrontmatter {
+			c.NoFrontmatter++
+		}
+		if n.Hygiene.Short {
+			c.Short++
+		}
+		if n.Hygiene.BrokenLink {
+			c.BrokenLink++
+		}
+		if n.Hygiene.Stub {
+			c.Stub++
+		}
+	}
+	return c
 }
 
 // ReadChunkText re-reads a chunk's text from its source note file using

@@ -10,6 +10,7 @@ import (
 
 	"github.com/allank/murli"
 	murlicobra "github.com/allank/murli/cobra"
+	"github.com/allank/riffle/internal/indexbuild"
 	"github.com/allank/riffle/internal/output"
 	"github.com/allank/riffle/internal/store"
 	"github.com/allank/riffle/internal/vector"
@@ -37,6 +38,7 @@ func init() {
 				"relative_paths":  "bool (whether paths are relative)",
 				"embedding_model": "string (name of the model used)",
 				"last_built":      "string (RFC3339 timestamp)",
+				"hygiene":         "object (informational vault-quality counts: total_notes, isolated, untagged, no_frontmatter, short, broken_link, stub)",
 			},
 		},
 		Examples: []string{
@@ -72,36 +74,47 @@ func runStatus(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("open index: %w", err)
 	}
 
-	info, err := os.Stat(indexPath)
+	fileInfo, err := os.Stat(indexPath)
 	if err != nil {
 		return err
 	}
-	sizeMB := float64(info.Size()) / (1024 * 1024)
+	sizeMB := float64(fileInfo.Size()) / (1024 * 1024)
 	buildTime := time.Unix(s.Header.BuildTime, 0).UTC().Format(time.RFC3339)
-	notes := int(s.Header.NoteCount)
-	chunks := len(s.Chunks)
+	hygiene := indexbuild.SummarizeHygiene(s)
+
+	statusInfo := output.StatusInfo{
+		IndexPath:  indexPath,
+		Notes:      int(s.Header.NoteCount),
+		Chunks:     len(s.Chunks),
+		SizeMB:     sizeMB,
+		Stale:      0,
+		Extensions: s.ExtList,
+		Relative:   true,
+		Model:      s.Model,
+		BuiltAt:    buildTime,
+		Hygiene:    hygiene,
+	}
 
 	writer := murlicobra.NewWriter(cmd)
 
 	if writer.IsTTY() {
 		if pretty {
-			output.WritePrettyStatus(os.Stdout, indexPath, notes, chunks, sizeMB,
-				0, s.ExtList, true, s.Model, buildTime)
+			output.WritePrettyStatus(os.Stdout, statusInfo)
 		} else {
-			output.WriteStatusLLM(os.Stdout, indexPath, notes, chunks, sizeMB,
-				0, s.ExtList, true, s.Model, buildTime)
+			output.WriteStatusLLM(os.Stdout, statusInfo)
 		}
 	} else {
 		payload := map[string]any{
 			"index_path":      indexPath,
-			"notes_count":     notes,
-			"chunks_count":    chunks,
+			"notes_count":     statusInfo.Notes,
+			"chunks_count":    statusInfo.Chunks,
 			"stale_entries":   0,
 			"index_size_mb":   sizeMB,
 			"extensions":      s.ExtList,
 			"relative_paths":  true,
 			"embedding_model": s.Model,
 			"last_built":      buildTime,
+			"hygiene":         hygiene.ToMap(),
 		}
 		writer.WriteSuccess("", payload)
 	}

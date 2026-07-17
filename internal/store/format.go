@@ -2,12 +2,16 @@ package store
 
 var Magic = [4]byte{0x53, 0x45, 0x4D, 0x41} // "SEMA"
 
-// Version 4 adds a BM25 keyword index (see internal/bm25) as a new
-// section, for hybrid retrieval alongside the existing chunk-level vector
-// search — closing the gap where semantic-only recall misses exact
-// proper nouns and idiosyncratic phrases. A v1/v2/v3 file cannot be
-// parsed by this reader — Open returns ErrUnsupportedVersion, which
-// callers treat the same as a missing index (triggering a full walk).
+// Version 5 adds per-note hygiene metadata to Node: Tags, HasFrontmatter,
+// and HygieneFlags (isolated, untagged, no-frontmatter, short,
+// broken-link, stub) — informational vault-quality signals, computed at
+// index time and never used to block indexing or exclude a note from
+// retrieval. A v1-v4 file cannot be parsed by this reader — Open returns
+// ErrUnsupportedVersion, which callers treat the same as a missing index
+// (triggering a full walk).
+//
+// Version 4 added a BM25 keyword index (see internal/bm25) for hybrid
+// retrieval alongside chunk-level vector search.
 //
 // Version 3 pivoted the index from folder-granularity to note/chunk
 // granularity: Header.DirCount became NoteCount (one Node per indexed
@@ -15,7 +19,7 @@ var Magic = [4]byte{0x53, 0x45, 0x4D, 0x41} // "SEMA"
 // (heading/paragraph-bounded slices of a note, the primary retrieval
 // unit) and WikiLinks — plus a second embedded vector index for
 // chunk-level embeddings alongside the existing note-level one.
-const Version = uint16(4)
+const Version = uint16(5)
 
 type Header struct {
 	Magic     [4]byte
@@ -32,4 +36,7 @@ type NodeEntry struct {
 	PathOffset uint32
 	VectorID   uint32
 	MTime      int64
+	// HygieneBits packs HasFrontmatter and the six HygieneFlags into one
+	// bitmask — see hygieneBit* constants in store.go.
+	HygieneBits uint16
 }

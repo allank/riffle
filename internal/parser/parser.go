@@ -38,8 +38,12 @@ type Chunk struct {
 type Note struct {
 	Title     string
 	Tags      []string
-	WikiLinks []WikiLink
-	Chunks    []Chunk
+	// HasFrontmatter is true if the file had a leading YAML frontmatter
+	// block at all, independent of whether it contained a tags field —
+	// used for the no-frontmatter hygiene signal.
+	HasFrontmatter bool
+	WikiLinks      []WikiLink
+	Chunks         []Chunk
 	// Summary is title + first paragraph + tag list — a short text
 	// suitable for a note-level embedding (aggregation, and later the
 	// seed for Phase 2's semantic k-NN graph edges).
@@ -57,16 +61,17 @@ var (
 // frontmatter only) returns a Note with no chunks — callers still index
 // it as a minimal record keyed on path/filename alone.
 func Parse(content []byte) Note {
-	body, bodyOffset, tags := stripFrontmatter(content)
+	body, bodyOffset, tags, hasFrontmatter := stripFrontmatter(content)
 
 	title, chunks := extractChunks(body, bodyOffset)
 	links := extractWikiLinks(body)
 
 	note := Note{
-		Title:     title,
-		Tags:      tags,
-		WikiLinks: links,
-		Chunks:    chunks,
+		Title:          title,
+		Tags:           tags,
+		HasFrontmatter: hasFrontmatter,
+		WikiLinks:      links,
+		Chunks:         chunks,
 	}
 	note.Summary = buildSummary(note)
 	return note
@@ -75,18 +80,18 @@ func Parse(content []byte) Note {
 // stripFrontmatter removes a leading YAML frontmatter block (delimited by
 // `---` lines) and extracts its tags. Returns the remaining body, the
 // byte offset at which the body begins within the original content (so
-// chunk offsets stay valid against the original file), and any tags
-// found.
-func stripFrontmatter(content []byte) (body []byte, bodyOffset int, tags []string) {
+// chunk offsets stay valid against the original file), any tags found,
+// and whether a frontmatter block was present at all.
+func stripFrontmatter(content []byte) (body []byte, bodyOffset int, tags []string, hasFrontmatter bool) {
 	text := string(content)
 	if !strings.HasPrefix(text, "---\n") && !strings.HasPrefix(text, "---\r\n") {
-		return content, 0, nil
+		return content, 0, nil, false
 	}
 
 	rest := text[4:]
 	closeIdx := strings.Index(rest, "\n---")
 	if closeIdx == -1 {
-		return content, 0, nil
+		return content, 0, nil, false
 	}
 	frontmatter := rest[:closeIdx]
 
@@ -101,7 +106,7 @@ func stripFrontmatter(content []byte) (body []byte, bodyOffset int, tags []strin
 	}
 
 	tags = extractListField(frontmatter, "tags")
-	return []byte(text[bodyStart:]), bodyStart, tags
+	return []byte(text[bodyStart:]), bodyStart, tags, true
 }
 
 // extractListField finds `key: [a, b]` or a YAML `key:\n  - a\n  - b`

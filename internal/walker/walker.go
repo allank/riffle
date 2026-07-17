@@ -55,6 +55,11 @@ type NoteResult struct {
 	FileHash  [32]byte
 	Unchanged bool
 	Title     string
+	Tags      []string
+	// HasFrontmatter is true if the file had a leading YAML frontmatter
+	// block at all, independent of whether it had a tags field — used
+	// for the no-frontmatter hygiene signal.
+	HasFrontmatter bool
 	// BodyText is the note's chunked body text rejoined into one string
 	// (frontmatter already stripped) — indexed into the BM25 keyword
 	// index. Not persisted itself; only its derived postings are.
@@ -301,6 +306,8 @@ func (w *Walker) parseAndEmbed(relPath, absPath string, fileHash [32]byte) NoteR
 
 	note := parser.Parse(content)
 	result.Title = note.Title
+	result.Tags = note.Tags
+	result.HasFrontmatter = note.HasFrontmatter
 	result.WikiLinks = note.WikiLinks
 
 	chunkTexts := make([]string, len(note.Chunks))

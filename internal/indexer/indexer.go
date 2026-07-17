@@ -29,14 +29,15 @@ type QueryResult struct {
 
 // Status holds index health information returned to callers.
 type Status struct {
-	Index  string
-	Notes  int
-	Chunks int
-	Size   string
-	Stale  int
-	Ext    []string
-	Model  string
-	Built  string
+	Index   string
+	Notes   int
+	Chunks  int
+	Size    string
+	Stale   int
+	Ext     []string
+	Model   string
+	Built   string
+	Hygiene indexbuild.HygieneCounts
 }
 
 // Options holds optional walker settings for the Manager.
@@ -167,6 +168,8 @@ func (m *Manager) Reindex(ctx context.Context, full bool) error {
 		return e
 	}
 
+	indexbuild.ComputeCrossNoteHygiene(newStore)
+
 	if err := newStore.Save(m.indexPath); err != nil {
 		return fmt.Errorf("save index: %w", err)
 	}
@@ -227,13 +230,14 @@ func (m *Manager) Status() Status {
 	built := time.Unix(s.Header.BuildTime, 0).UTC().Format(time.RFC3339)
 
 	return Status{
-		Index:  m.indexPath,
-		Notes:  int(s.Header.NoteCount),
-		Chunks: len(s.Chunks),
-		Size:   size,
-		Stale:  0,
-		Ext:    s.ExtList,
-		Model:  s.Model,
-		Built:  built,
+		Index:   m.indexPath,
+		Notes:   int(s.Header.NoteCount),
+		Chunks:  len(s.Chunks),
+		Size:    size,
+		Stale:   0,
+		Ext:     s.ExtList,
+		Model:   s.Model,
+		Built:   built,
+		Hygiene: indexbuild.SummarizeHygiene(s),
 	}
 }

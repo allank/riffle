@@ -22,6 +22,7 @@ Describes the refresh token rotation pattern used in single page applications.
 `)
 	note := parser.Parse(content)
 
+	assert.True(t, note.HasFrontmatter)
 	assert.ElementsMatch(t, []string{"security", "oauth"}, note.Tags)
 
 	// Frontmatter must not leak into any chunk's embeddable text.
@@ -113,6 +114,13 @@ func TestEmptyContentProducesMinimalNote(t *testing.T) {
 	note := parser.Parse([]byte(""))
 	assert.Empty(t, note.Chunks)
 	assert.Empty(t, note.WikiLinks)
+	assert.Empty(t, note.Tags)
+	assert.False(t, note.HasFrontmatter)
+}
+
+func TestNoFrontmatterBlockIsDetected(t *testing.T) {
+	note := parser.Parse([]byte("# Just a heading\n\nSome body text with no frontmatter block at all."))
+	assert.False(t, note.HasFrontmatter)
 	assert.Empty(t, note.Tags)
 }
 

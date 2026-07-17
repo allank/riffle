@@ -31,6 +31,74 @@ type Node struct {
 	MerkleHash [32]byte
 	VectorID   uint32
 	MTime      int64
+	// Tags and HasFrontmatter come from the note's YAML frontmatter block
+	// (see internal/parser.Note) — used for the untagged/no-frontmatter
+	// hygiene signals, and (Tags) reserved for Phase 2's tag-edge graph.
+	Tags           []string
+	HasFrontmatter bool
+	// Hygiene is informational vault-quality metadata, computed at index
+	// time. Never used to block indexing or exclude a note from
+	// retrieval — see docs/riffle-architecture-v2.md's Content Hygiene
+	// Framework.
+	Hygiene HygieneFlags
+}
+
+// HygieneFlags are per-note, informational vault-quality signals.
+type HygieneFlags struct {
+	// Isolated: no inbound or outbound wikilinks (unreachable by graph
+	// traversal in Phase 2; still findable via BM25/vector search).
+	Isolated bool
+	// Untagged: no frontmatter tags.
+	Untagged bool
+	// NoFrontmatter: no frontmatter block at all.
+	NoFrontmatter bool
+	// Short: note body under 100 words.
+	Short bool
+	// BrokenLink: at least one wikilink target doesn't resolve to any
+	// known note in the vault (matched by filename, per Obsidian
+	// convention — see resolveWikilinkTargets).
+	BrokenLink bool
+	// Stub: no outbound wikilinks and under 200 words — likely
+	// incomplete.
+	Stub bool
+}
+
+const (
+	hygieneBitHasFrontmatter uint16 = 1 << iota
+	hygieneBitIsolated
+	hygieneBitUntagged
+	hygieneBitNoFrontmatter
+	hygieneBitShort
+	hygieneBitBrokenLink
+	hygieneBitStub
+)
+
+func packHygiene(hasFrontmatter bool, h HygieneFlags) uint16 {
+	var bits uint16
+	setBit := func(cond bool, bit uint16) {
+		if cond {
+			bits |= bit
+		}
+	}
+	setBit(hasFrontmatter, hygieneBitHasFrontmatter)
+	setBit(h.Isolated, hygieneBitIsolated)
+	setBit(h.Untagged, hygieneBitUntagged)
+	setBit(h.NoFrontmatter, hygieneBitNoFrontmatter)
+	setBit(h.Short, hygieneBitShort)
+	setBit(h.BrokenLink, hygieneBitBrokenLink)
+	setBit(h.Stub, hygieneBitStub)
+	return bits
+}
+
+func unpackHygiene(bits uint16) (hasFrontmatter bool, h HygieneFlags) {
+	hasFrontmatter = bits&hygieneBitHasFrontmatter != 0
+	h.Isolated = bits&hygieneBitIsolated != 0
+	h.Untagged = bits&hygieneBitUntagged != 0
+	h.NoFrontmatter = bits&hygieneBitNoFrontmatter != 0
+	h.Short = bits&hygieneBitShort != 0
+	h.BrokenLink = bits&hygieneBitBrokenLink != 0
+	h.Stub = bits&hygieneBitStub != 0
+	return hasFrontmatter, h
 }
 
 // Chunk is one heading/paragraph-bounded slice of a note's body — the
@@ -205,17 +273,26 @@ func (s *Store) writeTo(w io.Writer) error {
 	for _, n := range s.Nodes {
 		ph := sha256.Sum256([]byte(n.RelPath))
 		entry := NodeEntry{
-			PathHash:   ph,
-			MerkleHash: n.MerkleHash,
-			VectorID:   n.VectorID,
-			MTime:      n.MTime,
-			PathOffset: uint32(len(n.RelPath)),
+			PathHash:    ph,
+			MerkleHash:  n.MerkleHash,
+			VectorID:    n.VectorID,
+			MTime:       n.MTime,
+			PathOffset:  uint32(len(n.RelPath)),
+			HygieneBits: packHygiene(n.HasFrontmatter, n.Hygiene),
 		}
 		if err := binary.Write(w, binary.LittleEndian, entry); err != nil {
 			return fmt.Errorf("write node: %w", err)
 		}
 		if _, err := w.Write([]byte(n.RelPath)); err != nil {
 			return err
+		}
+		if err := binary.Write(w, binary.LittleEndian, uint8(len(n.Tags))); err != nil {
+			return err
+		}
+		for _, tag := range n.Tags {
+			if err := writeString(w, tag); err != nil {
+				return err
+			}
 		}
 	}
 	if err := writeChunks(w, s.Chunks); err != nil {
@@ -419,11 +496,27 @@ func readFrom(r io.Reader, noteIdx, chunkIdx vector.Index) (*Store, error) {
 		if _, err := io.ReadFull(r, pathBytes); err != nil {
 			return nil, err
 		}
+		var tagCount uint8
+		if err := binary.Read(r, binary.LittleEndian, &tagCount); err != nil {
+			return nil, err
+		}
+		tags := make([]string, tagCount)
+		for t := range tags {
+			tag, err := readString(r)
+			if err != nil {
+				return nil, err
+			}
+			tags[t] = tag
+		}
+		hasFrontmatter, hygiene := unpackHygiene(entry.HygieneBits)
 		s.Nodes[i] = Node{
-			RelPath:    string(pathBytes),
-			MerkleHash: entry.MerkleHash,
-			VectorID:   entry.VectorID,
-			MTime:      entry.MTime,
+			RelPath:        string(pathBytes),
+			MerkleHash:     entry.MerkleHash,
+			VectorID:       entry.VectorID,
+			MTime:          entry.MTime,
+			Tags:           tags,
+			HasFrontmatter: hasFrontmatter,
+			Hygiene:        hygiene,
 		}
 		s.pathMap[s.Nodes[i].RelPath] = i
 	}
