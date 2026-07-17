@@ -24,12 +24,13 @@ func makeTree(t *testing.T) string {
 	for _, d := range dirs {
 		require.NoError(t, os.MkdirAll(filepath.Join(root, d), 0755))
 	}
+	require.NoError(t, os.WriteFile(filepath.Join(root, "security/readme.md"), []byte("Security overview"), 0644))
 	require.NoError(t, os.WriteFile(filepath.Join(root, "security/oauth2/token.md"), []byte("OAuth 2.0"), 0644))
 	require.NoError(t, os.WriteFile(filepath.Join(root, "projects/auth/readme.md"), []byte("Auth service"), 0644))
 	return root
 }
 
-func collect(t *testing.T, results <-chan walker.Result, errs <-chan error) []string {
+func collect(t *testing.T, results <-chan walker.NoteResult, errs <-chan error) []string {
 	t.Helper()
 	var paths []string
 	for r := range results {
@@ -55,16 +56,16 @@ func TestWalkerExcludesHardCoded(t *testing.T) {
 	}
 }
 
-func TestWalkerFindsAllDirs(t *testing.T) {
+func TestWalkerFindsAllNotes(t *testing.T) {
 	root := makeTree(t)
 	cfg := walker.Config{Root: root, Extensions: []string{".md"}, Concurrency: 1}
 	w := walker.New(cfg, nil)
 	results, errs := w.Walk(context.Background())
 	paths := collect(t, results, errs)
 
-	assert.Contains(t, paths, "security/oauth2")
-	assert.Contains(t, paths, "projects/auth")
-	assert.Contains(t, paths, "projects/api")
+	assert.Contains(t, paths, filepath.Join("security", "readme.md"))
+	assert.Contains(t, paths, filepath.Join("security", "oauth2", "token.md"))
+	assert.Contains(t, paths, filepath.Join("projects", "auth", "readme.md"))
 }
 
 func TestWalkerDepthLimit(t *testing.T) {
@@ -74,7 +75,8 @@ func TestWalkerDepthLimit(t *testing.T) {
 	results, errs := w.Walk(context.Background())
 	paths := collect(t, results, errs)
 
-	for _, p := range paths {
-		assert.NotContains(t, p, "/", "depth=1 should not yield sub-sub-dirs: "+p)
-	}
+	// "security" is depth 1 (walked); "security/oauth2" and
+	// "projects/auth" are depth 2 (excluded), so only the note directly
+	// inside a depth-1 directory should be found.
+	assert.Equal(t, []string{filepath.Join("security", "readme.md")}, paths)
 }

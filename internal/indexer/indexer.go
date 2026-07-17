@@ -10,26 +10,32 @@ import (
 	"time"
 
 	"github.com/allank/riffle/internal/embedder"
+	"github.com/allank/riffle/internal/indexbuild"
 	"github.com/allank/riffle/internal/store"
 	"github.com/allank/riffle/internal/vector"
 	"github.com/allank/riffle/internal/walker"
 )
 
-// QueryResult is one hit from a semantic search.
+// QueryResult is one hit from a semantic search — the specific chunk
+// that matched, not just its parent note's path.
 type QueryResult struct {
-	Path  string  `json:"path"`
-	Score float32 `json:"score"`
+	Path          string  `json:"path"`
+	Score         float32 `json:"score"`
+	RelevantChunk string  `json:"relevant_chunk"`
+	ChunkText     string  `json:"chunk_text"`
+	TokenEstimate int     `json:"token_estimate"`
 }
 
 // Status holds index health information returned to callers.
 type Status struct {
-	Index string
-	Dirs  int
-	Size  string
-	Stale int
-	Ext   []string
-	Model string
-	Built string
+	Index  string
+	Notes  int
+	Chunks int
+	Size   string
+	Stale  int
+	Ext    []string
+	Model  string
+	Built  string
 }
 
 // Options holds optional walker settings for the Manager.
@@ -66,11 +72,15 @@ func New(root string, emb embedder.Embedder, opts ...Options) *Manager {
 // Load reads the existing index from disk into memory.
 // Returns an error (wrapping os.ErrNotExist) if no index file exists.
 func (m *Manager) Load() error {
-	idx, err := vector.New(384, 5000)
+	noteIdx, err := vector.New(384, 5000)
 	if err != nil {
 		return err
 	}
-	s, err := store.Open(m.indexPath, idx)
+	chunkIdx, err := vector.New(384, 5000)
+	if err != nil {
+		return err
+	}
+	s, err := store.Open(m.indexPath, noteIdx, chunkIdx)
 	if err != nil {
 		return err
 	}
@@ -91,9 +101,10 @@ func (m *Manager) Reindex(ctx context.Context, full bool) error {
 	}
 	// An index built with a different embedding model has vectors that
 	// aren't comparable to what the current model would produce. Treat it
-	// the same as no existing index — this forces every node to be seen
-	// as dirty (see walker.IsUnchanged below), i.e. a full re-embed,
-	// without erroring or requiring the caller to know to pass --full.
+	// the same as no existing index — this forces every note to be seen
+	// as dirty (IsNoteUnchanged below has nothing to compare against),
+	// i.e. a full re-embed, without erroring or requiring the caller to
+	// know to pass --full.
 	if existing.ModelMismatch(embedder.ModelName) {
 		existing = nil
 	}
@@ -109,66 +120,43 @@ func (m *Manager) Reindex(ctx context.Context, full bool) error {
 		return err
 	}
 
+	newStore := store.New(m.root, exts)
+	newStore.SetModel(embedder.ModelName)
+	noteIdx, err := vector.New(384, 1000)
+	if err != nil {
+		return err
+	}
+	chunkIdx, err := vector.New(384, 1000)
+	if err != nil {
+		return err
+	}
+	newStore.Vector = noteIdx
+	newStore.ChunkVector = chunkIdx
+
 	wCfg := walker.Config{
 		Root:        m.root,
 		Extensions:  exts,
 		Excludes:    m.excludes,
 		MaxDepth:    m.maxDepth,
 		Concurrency: runtime.NumCPU(),
-		IsUnchanged: func(relPath string, merkleHash [32]byte) bool {
-			if existing != nil {
-				if node, ok := existing.NodeByPath(relPath); ok {
-					return node.MerkleHash == merkleHash
-				}
+		IsNoteUnchanged: func(relNotePath string, fileHash [32]byte) bool {
+			if existing == nil {
+				return false
 			}
-			return false
+			node, ok := existing.NodeByPath(relNotePath)
+			return ok && node.MerkleHash == fileHash
 		},
 	}
 	w := walker.New(wCfg, m.emb)
 
 	results, errs := w.Walk(ctx)
 
-	newStore := store.New(m.root, exts)
-	newStore.SetModel(embedder.ModelName)
-	idx, err := vector.New(384, 1000)
-	if err != nil {
-		return err
-	}
-	newStore.Vector = idx
-
-	var nextVID uint32
-
 	for r := range results {
-		vid := nextVID
-		nextVID++
-
-		if existing != nil {
-			if existNode, ok := existing.NodeByPath(r.RelPath); ok {
-				if existNode.MerkleHash == r.MerkleHash {
-					if existing.Vector != nil {
-						if vec, ok := existing.Vector.Get(uint64(existNode.VectorID)); ok {
-							_ = idx.Add(uint64(vid), vec)
-						}
-					}
-					newStore.AddNode(store.Node{
-						RelPath:    r.RelPath,
-						MerkleHash: r.MerkleHash,
-						VectorID:   vid,
-						MTime:      existNode.MTime,
-					})
-					continue
-				}
-			}
+		if r.Unchanged {
+			indexbuild.CarryOverNote(existing, r.RelPath, newStore, noteIdx, chunkIdx)
+			continue
 		}
-
-		if r.Vector != nil {
-			_ = idx.Add(uint64(vid), r.Vector)
-		}
-		newStore.AddNode(store.Node{
-			RelPath:    r.RelPath,
-			MerkleHash: r.MerkleHash,
-			VectorID:   vid,
-		})
+		indexbuild.AddNote(newStore, noteIdx, chunkIdx, r)
 	}
 
 	for e := range errs {
@@ -186,8 +174,8 @@ func (m *Manager) Reindex(ctx context.Context, full bool) error {
 	return nil
 }
 
-// Query embeds the query text and returns the top-k nearest directories above threshold.
-// Paths are relative to the vault root.
+// Query embeds the query text and returns the top-k nearest chunks above
+// threshold, mapped back to their parent note's path.
 func (m *Manager) Query(ctx context.Context, q string, top int, threshold float64) ([]QueryResult, error) {
 	vec, err := m.emb.Embed(q)
 	if err != nil {
@@ -201,18 +189,18 @@ func (m *Manager) Query(ctx context.Context, q string, top int, threshold float6
 	if s == nil {
 		return nil, fmt.Errorf("no index loaded")
 	}
-	if s.Vector == nil {
-		return nil, fmt.Errorf("index has no vector data")
+	if s.ChunkVector == nil {
+		return nil, fmt.Errorf("index has no chunk vector data")
 	}
 
-	hits, err := s.Vector.Search(vec, top)
+	hits, err := s.ChunkVector.Search(vec, top)
 	if err != nil {
 		return nil, err
 	}
 
-	vidToNode := make(map[uint32]store.Node, len(s.Nodes))
-	for _, n := range s.Nodes {
-		vidToNode[n.VectorID] = n
+	chunkByVID := make(map[uint32]store.Chunk, len(s.Chunks))
+	for _, c := range s.Chunks {
+		chunkByVID[c.VectorID] = c
 	}
 
 	var results []QueryResult
@@ -220,11 +208,19 @@ func (m *Manager) Query(ctx context.Context, q string, top int, threshold float6
 		if float64(h.Score) < threshold {
 			continue
 		}
-		node, ok := vidToNode[uint32(h.ID)]
-		if !ok {
+		chunk, ok := chunkByVID[uint32(h.ID)]
+		if !ok || int(chunk.NoteID) >= len(s.Nodes) {
 			continue
 		}
-		results = append(results, QueryResult{Path: node.RelPath, Score: h.Score})
+		note := s.Nodes[chunk.NoteID]
+		text := indexbuild.ReadChunkText(filepath.Join(m.root, note.RelPath), chunk)
+		results = append(results, QueryResult{
+			Path:          note.RelPath,
+			Score:         h.Score,
+			RelevantChunk: chunk.Heading,
+			ChunkText:     text,
+			TokenEstimate: indexbuild.EstimateTokens(text),
+		})
 	}
 	return results, nil
 }
@@ -248,12 +244,13 @@ func (m *Manager) Status() Status {
 	built := time.Unix(s.Header.BuildTime, 0).UTC().Format(time.RFC3339)
 
 	return Status{
-		Index: m.indexPath,
-		Dirs:  int(s.Header.DirCount),
-		Size:  size,
-		Stale: 0,
-		Ext:   s.ExtList,
-		Model: s.Model,
-		Built: built,
+		Index:  m.indexPath,
+		Notes:  int(s.Header.NoteCount),
+		Chunks: len(s.Chunks),
+		Size:   size,
+		Stale:  0,
+		Ext:    s.ExtList,
+		Model:  s.Model,
+		Built:  built,
 	}
 }

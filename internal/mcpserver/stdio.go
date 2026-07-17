@@ -173,13 +173,14 @@ func (s *StdioServer) callQuery(ctx context.Context, rawArgs json.RawMessage) (a
 func (s *StdioServer) callStatus() (any, *jsonRPCError) {
 	st := s.idx.Status()
 	payload := map[string]any{
-		"index": st.Index,
-		"dirs":  st.Dirs,
-		"size":  st.Size,
-		"stale": st.Stale,
-		"ext":   st.Ext,
-		"model": st.Model,
-		"built": st.Built,
+		"index":  st.Index,
+		"notes":  st.Notes,
+		"chunks": st.Chunks,
+		"size":   st.Size,
+		"stale":  st.Stale,
+		"ext":    st.Ext,
+		"model":  st.Model,
+		"built":  st.Built,
 		"mode":  s.modeFunc(),
 	}
 	text, _ := json.Marshal(payload)

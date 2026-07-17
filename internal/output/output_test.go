@@ -23,13 +23,59 @@ func TestPlainQuery(t *testing.T) {
 
 func TestJSONQuery(t *testing.T) {
 	results := []output.QueryResult{
-		{Path: "security/oauth2", Score: 0.91},
+		{
+			Path:          "security/oauth2/notes.md",
+			Score:         0.91,
+			RelevantChunk: "Token Rotation",
+			ChunkText:     "Every refresh issues a new access token.",
+			TokenEstimate: 12,
+		},
 	}
 	var buf bytes.Buffer
 	output.WriteJSONQuery(&buf, "OAuth", "/vault", true, results)
-	assert.Contains(t, buf.String(), `"query"`)
-	assert.Contains(t, buf.String(), `"security/oauth2"`)
-	assert.Contains(t, buf.String(), `0.91`)
+	out := buf.String()
+	assert.Contains(t, out, `"query"`)
+	assert.Contains(t, out, `"security/oauth2/notes.md"`)
+	assert.Contains(t, out, `0.91`)
+	assert.Contains(t, out, `"relevant_chunk": "Token Rotation"`)
+	assert.Contains(t, out, `"chunk_text": "Every refresh issues a new access token."`)
+	assert.Contains(t, out, `"token_estimate": 12`)
+}
+
+func TestPrettyQueryShowsChunkSnippet(t *testing.T) {
+	results := []output.QueryResult{
+		{
+			Path:          "security/oauth2/notes.md",
+			Score:         0.91,
+			RelevantChunk: "Token Rotation",
+			ChunkText:     "Every refresh issues a new access token.",
+			TokenEstimate: 12,
+		},
+	}
+	var buf bytes.Buffer
+	output.WritePrettyQuery(&buf, "OAuth", "/vault", results)
+	out := buf.String()
+	assert.Contains(t, out, "security/oauth2/notes.md")
+	assert.Contains(t, out, "Token Rotation")
+	assert.Contains(t, out, "Every refresh issues a new access token.")
+}
+
+func TestPrettyStatusShowsNotesAndChunks(t *testing.T) {
+	var buf bytes.Buffer
+	output.WritePrettyStatus(&buf, "/vault/.riffle/index.bin", 42, 130, 1.2, 0, []string{".md"}, true, "bge-small-en-v1.5", "2026-05-02T10:00:00Z")
+	out := buf.String()
+	assert.Contains(t, out, "Notes indexed")
+	assert.Contains(t, out, "42")
+	assert.Contains(t, out, "Chunks indexed")
+	assert.Contains(t, out, "130")
+}
+
+func TestStatusLLM(t *testing.T) {
+	var buf bytes.Buffer
+	output.WriteStatusLLM(&buf, "/vault/.riffle/index.bin", 42, 130, 1.2, 0, []string{".md"}, true, "bge-small-en-v1.5", "2026-05-02T10:00:00Z")
+	out := buf.String()
+	assert.Contains(t, out, "notes=42")
+	assert.Contains(t, out, "chunks=130")
 }
 
 func TestIndexLLM(t *testing.T) {

@@ -17,10 +17,10 @@ func TestRoundtrip(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "index.bin")
 
-	idx, err := vector.New(4, 5)
+	noteIdx, err := vector.New(4, 5)
 	require.NoError(t, err)
-	require.NoError(t, idx.Add(0, []float32{1, 0, 0, 0}))
-	require.NoError(t, idx.Add(1, []float32{0, 1, 0, 0}))
+	require.NoError(t, noteIdx.Add(0, []float32{1, 0, 0, 0}))
+	require.NoError(t, noteIdx.Add(1, []float32{0, 1, 0, 0}))
 
 	mtime := time.Unix(1000, 0)
 	h1 := merkle.FileHash("a.md", mtime, 100)
@@ -29,30 +29,79 @@ func TestRoundtrip(t *testing.T) {
 	s := store.New("/tmp/root", []string{".md"})
 	s.SetModel("bge-small-en-v1.5")
 	s.AddNode(store.Node{
-		RelPath:    "security/oauth2",
+		RelPath:    "security/oauth2/token.md",
 		MerkleHash: h1,
 		VectorID:   0,
 		MTime:      mtime.Unix(),
 	})
 	s.AddNode(store.Node{
-		RelPath:    "projects/auth",
+		RelPath:    "projects/auth/readme.md",
 		MerkleHash: h2,
 		VectorID:   1,
 		MTime:      mtime.Unix(),
 	})
 	s.SetRootHash([32]byte{0xAB})
-	s.Vector = idx
+	s.Vector = noteIdx
+
+	chunkIdx, err := vector.New(4, 5)
+	require.NoError(t, err)
+	require.NoError(t, chunkIdx.Add(0, []float32{1, 1, 0, 0}))
+	require.NoError(t, chunkIdx.Add(1, []float32{0, 0, 1, 1}))
+	s.ChunkVector = chunkIdx
+
+	s.AddChunk(store.Chunk{
+		NoteID:    0,
+		Heading:   "Token Refresh",
+		StartByte: 10,
+		EndByte:   120,
+		WordCount: 55,
+		VectorID:  0,
+	})
+	s.AddChunk(store.Chunk{
+		NoteID:    0,
+		Heading:   "PKCE Flow",
+		StartByte: 121,
+		EndByte:   300,
+		WordCount: 80,
+		VectorID:  1,
+	})
+	s.AddWikiLink(store.WikiLink{
+		NoteID:  0,
+		Target:  "PKCE Flow",
+		Context: "See PKCE Flow for the recommended pattern.",
+	})
 
 	require.NoError(t, s.Save(path))
 
-	loaded, err := store.Open(path, vector.NewFlat(4))
+	loadedNoteIdx := vector.NewFlat(4)
+	loadedChunkIdx := vector.NewFlat(4)
+	loaded, err := store.Open(path, loadedNoteIdx, loadedChunkIdx)
 	require.NoError(t, err)
-	assert.Equal(t, uint32(2), loaded.Header.DirCount)
+	assert.Equal(t, uint32(2), loaded.Header.NoteCount)
 	assert.Equal(t, []string{".md"}, loaded.ExtList)
 	assert.Equal(t, "bge-small-en-v1.5", loaded.Model)
-	assert.Equal(t, "security/oauth2", loaded.Nodes[0].RelPath)
-	assert.Equal(t, "projects/auth", loaded.Nodes[1].RelPath)
+	assert.Equal(t, "security/oauth2/token.md", loaded.Nodes[0].RelPath)
+	assert.Equal(t, "projects/auth/readme.md", loaded.Nodes[1].RelPath)
 	assert.Equal(t, [32]byte{0xAB}, loaded.Header.RootHash)
+
+	require.Len(t, loaded.Chunks, 2)
+	assert.Equal(t, uint32(0), loaded.Chunks[0].NoteID)
+	assert.Equal(t, "Token Refresh", loaded.Chunks[0].Heading)
+	assert.Equal(t, uint32(10), loaded.Chunks[0].StartByte)
+	assert.Equal(t, uint32(120), loaded.Chunks[0].EndByte)
+	assert.Equal(t, uint32(55), loaded.Chunks[0].WordCount)
+	assert.Equal(t, "PKCE Flow", loaded.Chunks[1].Heading)
+
+	notesForZero := loaded.ChunksForNote(0)
+	assert.Len(t, notesForZero, 2)
+
+	require.Len(t, loaded.WikiLinks, 1)
+	assert.Equal(t, "PKCE Flow", loaded.WikiLinks[0].Target)
+	assert.Contains(t, loaded.WikiLinks[0].Context, "recommended pattern")
+
+	chunkVec, ok := loaded.ChunkVector.Get(0)
+	require.True(t, ok)
+	assert.Equal(t, []float32{1, 1, 0, 0}, chunkVec)
 }
 
 func TestOpenRejectsUnsupportedVersion(t *testing.T) {
@@ -64,6 +113,8 @@ func TestOpenRejectsUnsupportedVersion(t *testing.T) {
 	idx, err := vector.New(4, 5)
 	require.NoError(t, err)
 	s.Vector = idx
+	s.ChunkVector, err = vector.New(4, 5)
+	require.NoError(t, err)
 	require.NoError(t, s.Save(path))
 
 	// Corrupt the on-disk version field (bytes 4-5, right after the 4-byte
@@ -74,7 +125,7 @@ func TestOpenRejectsUnsupportedVersion(t *testing.T) {
 	raw[5] = 0xFF
 	require.NoError(t, os.WriteFile(path, raw, 0644))
 
-	_, err = store.Open(path, vector.NewFlat(4))
+	_, err = store.Open(path, vector.NewFlat(4), vector.NewFlat(4))
 	require.Error(t, err)
 	assert.ErrorIs(t, err, store.ErrUnsupportedVersion)
 }

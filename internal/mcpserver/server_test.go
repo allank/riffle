@@ -148,12 +148,13 @@ func TestMCPQueryMissingQ(t *testing.T) {
 func TestMCPStatusTool(t *testing.T) {
 	fi := &fakeIndexer{
 		status: indexer.Status{
-			Index: "/vault/.riffle/index.bin",
-			Dirs:  42,
-			Size:  "1.2MB",
-			Ext:   []string{".md"},
-			Model: "all-MiniLM-L6-v2",
-			Built: "2026-05-02T10:00:00Z",
+			Index:  "/vault/.riffle/index.bin",
+			Notes:  42,
+			Chunks: 130,
+			Size:   "1.2MB",
+			Ext:    []string{".md"},
+			Model:  "bge-small-en-v1.5",
+			Built:  "2026-05-02T10:00:00Z",
 		},
 	}
 	srv := newTestServer(t, fi, "polling")
@@ -167,7 +168,8 @@ func TestMCPStatusTool(t *testing.T) {
 
 	var st map[string]any
 	require.NoError(t, json.Unmarshal([]byte(item["text"].(string)), &st))
-	assert.Equal(t, float64(42), st["dirs"])
+	assert.Equal(t, float64(42), st["notes"])
+	assert.Equal(t, float64(130), st["chunks"])
 	assert.Equal(t, "polling", st["mode"]) // mode comes from modeFunc, not Status struct
 }
 

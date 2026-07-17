@@ -21,11 +21,36 @@ import (
 // where the Model field was introduced).
 var ErrUnsupportedVersion = errors.New("index format version unsupported")
 
+// Node is one indexed note (file) — despite the name, retained from the
+// original folder-level design. Since Version 3, RelPath is a note's
+// path, not a directory's; MerkleHash is a per-file hash (see
+// merkle.FileHash), not a directory hash.
 type Node struct {
 	RelPath    string
 	MerkleHash [32]byte
 	VectorID   uint32
 	MTime      int64
+}
+
+// Chunk is one heading/paragraph-bounded slice of a note's body — the
+// primary retrieval unit (see internal/parser.Chunk, which this mirrors
+// for persistence). Text itself isn't stored; StartByte/EndByte let a
+// caller re-read the exact chunk text from the note file on disk.
+type Chunk struct {
+	NoteID    uint32
+	Heading   string
+	StartByte uint32
+	EndByte   uint32
+	WordCount uint32
+	VectorID  uint32
+}
+
+// WikiLink is a [[target]] reference extracted from a note, retained for
+// Phase 2's graph layer to consume — not yet turned into a graph edge.
+type WikiLink struct {
+	NoteID  uint32
+	Target  string
+	Context string
 }
 
 type Store struct {
@@ -34,11 +59,20 @@ type Store struct {
 	// Model identifies the embedding model that produced this index's
 	// vectors (see embedder.ModelName). Compared against the running
 	// binary's model on load to detect a model change.
-	Model   string
-	Nodes   []Node
-	Vector  vector.Index
-	root    string
-	pathMap map[string]int
+	Model string
+	Nodes []Node
+	// Chunks and WikiLinks are keyed to Nodes by index (Chunk.NoteID /
+	// WikiLink.NoteID is an index into Nodes).
+	Chunks    []Chunk
+	WikiLinks []WikiLink
+	// Vector holds one embedding per note (title + first paragraph + tag
+	// list) — used for aggregation and, in Phase 2, as the seed for
+	// semantic k-NN graph edges. ChunkVector holds one embedding per
+	// Chunk — the primary retrieval index.
+	Vector      vector.Index
+	ChunkVector vector.Index
+	root        string
+	pathMap     map[string]int
 }
 
 func New(root string, exts []string) *Store {
@@ -55,11 +89,34 @@ func New(root string, exts []string) *Store {
 
 func (s *Store) AddNode(n Node) {
 	s.Nodes = append(s.Nodes, n)
-	s.Header.DirCount = uint32(len(s.Nodes))
+	s.Header.NoteCount = uint32(len(s.Nodes))
 	if s.pathMap == nil {
 		s.pathMap = make(map[string]int)
 	}
 	s.pathMap[n.RelPath] = len(s.Nodes) - 1
+}
+
+// AddChunk appends a chunk record and returns its index, which callers
+// use as the chunk's vector ID when adding its embedding to ChunkVector.
+func (s *Store) AddChunk(c Chunk) int {
+	s.Chunks = append(s.Chunks, c)
+	return len(s.Chunks) - 1
+}
+
+func (s *Store) AddWikiLink(l WikiLink) {
+	s.WikiLinks = append(s.WikiLinks, l)
+}
+
+// ChunksForNote returns every chunk belonging to the note at nodeIdx, in
+// document order.
+func (s *Store) ChunksForNote(nodeIdx uint32) []Chunk {
+	var out []Chunk
+	for _, c := range s.Chunks {
+		if c.NoteID == nodeIdx {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 func (s *Store) SetRootHash(h [32]byte) { s.Header.RootHash = h }
@@ -85,10 +142,20 @@ func (s *Store) NodeByPath(relPath string) (Node, bool) {
 	return s.Nodes[idx], true
 }
 
+// NodeIndexByPath returns a note's index into Nodes (its "note ID" for
+// Chunk.NoteID / WikiLink.NoteID purposes).
+func (s *Store) NodeIndexByPath(relPath string) (int, bool) {
+	if s.pathMap == nil {
+		return 0, false
+	}
+	idx, ok := s.pathMap[relPath]
+	return idx, ok
+}
+
 // Save writes the store atomically to path (writes to path+".tmp", then renames).
 func (s *Store) Save(path string) error {
 	s.Header.BuildTime = time.Now().Unix()
-	s.Header.DirCount = uint32(len(s.Nodes))
+	s.Header.NoteCount = uint32(len(s.Nodes))
 
 	tmp := path + ".tmp"
 	f, err := os.Create(tmp)
@@ -146,23 +213,157 @@ func (s *Store) writeTo(w io.Writer) error {
 			return err
 		}
 	}
+	if err := writeChunks(w, s.Chunks); err != nil {
+		return err
+	}
+	if err := writeWikiLinks(w, s.WikiLinks); err != nil {
+		return err
+	}
 	if s.Vector != nil {
-		return s.Vector.Save(w)
+		if err := s.Vector.Save(w); err != nil {
+			return fmt.Errorf("save note vector index: %w", err)
+		}
+	}
+	if s.ChunkVector != nil {
+		if err := s.ChunkVector.Save(w); err != nil {
+			return fmt.Errorf("save chunk vector index: %w", err)
+		}
 	}
 	return nil
 }
 
-// Open reads an index file. Pass a pre-constructed vector.Index to load into.
-func Open(path string, idx vector.Index) (*Store, error) {
+func writeChunks(w io.Writer, chunks []Chunk) error {
+	if err := binary.Write(w, binary.LittleEndian, uint32(len(chunks))); err != nil {
+		return err
+	}
+	for _, c := range chunks {
+		fixed := struct {
+			NoteID    uint32
+			StartByte uint32
+			EndByte   uint32
+			WordCount uint32
+			VectorID  uint32
+		}{c.NoteID, c.StartByte, c.EndByte, c.WordCount, c.VectorID}
+		if err := binary.Write(w, binary.LittleEndian, fixed); err != nil {
+			return fmt.Errorf("write chunk: %w", err)
+		}
+		if err := writeString(w, c.Heading); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func readChunks(r io.Reader) ([]Chunk, error) {
+	var n uint32
+	if err := binary.Read(r, binary.LittleEndian, &n); err != nil {
+		return nil, err
+	}
+	chunks := make([]Chunk, n)
+	for i := range chunks {
+		var fixed struct {
+			NoteID    uint32
+			StartByte uint32
+			EndByte   uint32
+			WordCount uint32
+			VectorID  uint32
+		}
+		if err := binary.Read(r, binary.LittleEndian, &fixed); err != nil {
+			return nil, fmt.Errorf("read chunk %d: %w", i, err)
+		}
+		heading, err := readString(r)
+		if err != nil {
+			return nil, err
+		}
+		chunks[i] = Chunk{
+			NoteID:    fixed.NoteID,
+			Heading:   heading,
+			StartByte: fixed.StartByte,
+			EndByte:   fixed.EndByte,
+			WordCount: fixed.WordCount,
+			VectorID:  fixed.VectorID,
+		}
+	}
+	return chunks, nil
+}
+
+func writeWikiLinks(w io.Writer, links []WikiLink) error {
+	if err := binary.Write(w, binary.LittleEndian, uint32(len(links))); err != nil {
+		return err
+	}
+	for _, l := range links {
+		if err := binary.Write(w, binary.LittleEndian, l.NoteID); err != nil {
+			return err
+		}
+		if err := writeString(w, l.Target); err != nil {
+			return err
+		}
+		if err := writeString(w, l.Context); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func readWikiLinks(r io.Reader) ([]WikiLink, error) {
+	var n uint32
+	if err := binary.Read(r, binary.LittleEndian, &n); err != nil {
+		return nil, err
+	}
+	links := make([]WikiLink, n)
+	for i := range links {
+		var noteID uint32
+		if err := binary.Read(r, binary.LittleEndian, &noteID); err != nil {
+			return nil, fmt.Errorf("read wikilink %d: %w", i, err)
+		}
+		target, err := readString(r)
+		if err != nil {
+			return nil, err
+		}
+		context, err := readString(r)
+		if err != nil {
+			return nil, err
+		}
+		links[i] = WikiLink{NoteID: noteID, Target: target, Context: context}
+	}
+	return links, nil
+}
+
+// writeString/readString use the same uint16-length-prefixed framing as
+// ExtList/Model, factored out once a third and fourth call site needed it.
+func writeString(w io.Writer, s string) error {
+	b := []byte(s)
+	if err := binary.Write(w, binary.LittleEndian, uint16(len(b))); err != nil {
+		return err
+	}
+	_, err := w.Write(b)
+	return err
+}
+
+func readString(r io.Reader) (string, error) {
+	var l uint16
+	if err := binary.Read(r, binary.LittleEndian, &l); err != nil {
+		return "", err
+	}
+	buf := make([]byte, l)
+	if _, err := io.ReadFull(r, buf); err != nil {
+		return "", err
+	}
+	return string(buf), nil
+}
+
+// Open reads an index file. Pass pre-constructed vector.Index instances
+// to load the note-level and chunk-level embeddings into.
+func Open(path string, noteIdx, chunkIdx vector.Index) (*Store, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	return readFrom(f, idx)
+	return readFrom(f, noteIdx, chunkIdx)
 }
 
-func readFrom(r io.Reader, idx vector.Index) (*Store, error) {
+func readFrom(r io.Reader, noteIdx, chunkIdx vector.Index) (*Store, error) {
 	s := &Store{
 		pathMap: make(map[string]int),
 	}
@@ -181,26 +382,18 @@ func readFrom(r io.Reader, idx vector.Index) (*Store, error) {
 	}
 	s.ExtList = make([]string, extCount)
 	for i := range s.ExtList {
-		var l uint16
-		if err := binary.Read(r, binary.LittleEndian, &l); err != nil {
+		v, err := readString(r)
+		if err != nil {
 			return nil, err
 		}
-		buf := make([]byte, l)
-		if _, err := io.ReadFull(r, buf); err != nil {
-			return nil, err
-		}
-		s.ExtList[i] = string(buf)
+		s.ExtList[i] = v
 	}
-	var modelLen uint16
-	if err := binary.Read(r, binary.LittleEndian, &modelLen); err != nil {
+	model, err := readString(r)
+	if err != nil {
 		return nil, err
 	}
-	modelBuf := make([]byte, modelLen)
-	if _, err := io.ReadFull(r, modelBuf); err != nil {
-		return nil, err
-	}
-	s.Model = string(modelBuf)
-	s.Nodes = make([]Node, s.Header.DirCount)
+	s.Model = model
+	s.Nodes = make([]Node, s.Header.NoteCount)
 	for i := range s.Nodes {
 		var entry NodeEntry
 		if err := binary.Read(r, binary.LittleEndian, &entry); err != nil {
@@ -218,11 +411,27 @@ func readFrom(r io.Reader, idx vector.Index) (*Store, error) {
 		}
 		s.pathMap[s.Nodes[i].RelPath] = i
 	}
-	if idx != nil {
-		if err := idx.Load(r); err != nil {
-			return nil, fmt.Errorf("load vector index: %w", err)
+	chunks, err := readChunks(r)
+	if err != nil {
+		return nil, fmt.Errorf("read chunks: %w", err)
+	}
+	s.Chunks = chunks
+	links, err := readWikiLinks(r)
+	if err != nil {
+		return nil, fmt.Errorf("read wikilinks: %w", err)
+	}
+	s.WikiLinks = links
+	if noteIdx != nil {
+		if err := noteIdx.Load(r); err != nil {
+			return nil, fmt.Errorf("load note vector index: %w", err)
 		}
-		s.Vector = idx
+		s.Vector = noteIdx
+	}
+	if chunkIdx != nil {
+		if err := chunkIdx.Load(r); err != nil {
+			return nil, fmt.Errorf("load chunk vector index: %w", err)
+		}
+		s.ChunkVector = chunkIdx
 	}
 	return s, nil
 }

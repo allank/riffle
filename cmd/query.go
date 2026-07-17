@@ -11,6 +11,7 @@ import (
 	murlicobra "github.com/allank/murli/cobra"
 	"github.com/allank/riffle/internal/config"
 	"github.com/allank/riffle/internal/embedder"
+	"github.com/allank/riffle/internal/indexbuild"
 	"github.com/allank/riffle/internal/output"
 	"github.com/allank/riffle/internal/store"
 	"github.com/allank/riffle/internal/vector"
@@ -26,18 +27,21 @@ func init() {
 	queryCmd.Flags().Bool("pretty", false, "Human-readable table")
 
 	murlicobra.Annotate(queryCmd, murli.Metadata{
-		AgentDescription: "Finds the most semantically relevant directories in the indexed codebase/vault for a natural-language query.",
-		WhenToUse:        "Use when you want to discover directories or context files that conceptually match a search query. Do NOT use if you are looking for an exact literal keyword match.",
+		AgentDescription: "Finds the most semantically relevant chunk of content in the indexed vault for a natural-language query.",
+		WhenToUse:        "Use when you want the specific passage that answers a search query, not just a folder or file to go read. Do NOT use if you are looking for an exact literal keyword match.",
 		Idempotent:       true,
 		Arguments: []murli.ArgumentMetadata{
 			{Name: "text", Type: "string", Required: true, Description: "Natural language query term"},
 		},
 		Returns: &murli.ReturnSchema{
 			Type:        "json",
-			Description: "Ranked list of conceptually matching directory paths and similarity scores",
+			Description: "Ranked list of matching chunks with their parent note path and similarity score",
 			Shape: map[string]any{
-				"path":  "string (relative or absolute path to matched directory)",
-				"score": "float (cosine similarity score, 0.0 to 1.0)",
+				"path":           "string (relative or absolute path to the note containing the match)",
+				"score":          "float (cosine similarity score, 0.0 to 1.0)",
+				"relevant_chunk": "string (heading context of the matching chunk)",
+				"chunk_text":     "string (the matching chunk's text)",
+				"token_estimate": "int (rough token count of chunk_text)",
 			},
 		},
 		Examples: []string{
@@ -49,7 +53,7 @@ func init() {
 
 var queryCmd = &cobra.Command{
 	Use:   "query <text>",
-	Short: "Find the most semantically relevant directories",
+	Short: "Find the most semantically relevant chunk of content",
 	Args:  cobra.ExactArgs(1),
 	RunE:  runQuery,
 }
@@ -79,11 +83,15 @@ func runQuery(cmd *cobra.Command, args []string) error {
 	}
 	indexPath := filepath.Join(indexRoot, ".riffle", "index.bin")
 
-	idx, err := vector.New(384, 5000)
+	noteIdx, err := vector.New(384, 5000)
 	if err != nil {
 		return err
 	}
-	s, err := store.Open(indexPath, idx)
+	chunkIdx, err := vector.New(384, 5000)
+	if err != nil {
+		return err
+	}
+	s, err := store.Open(indexPath, noteIdx, chunkIdx)
 	if err != nil {
 		return fmt.Errorf("open index %s: %w (run riffle index first)", indexPath, err)
 	}
@@ -103,15 +111,18 @@ func runQuery(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	hits, err := s.Vector.Search(vec, cfg.Top)
+	if s.ChunkVector == nil {
+		return fmt.Errorf("index has no chunk data (run riffle index first)")
+	}
+	hits, err := s.ChunkVector.Search(vec, cfg.Top)
 	if err != nil {
 		return err
 	}
 
-	// Build VectorID → Node lookup map (positional index is unreliable after incremental re-index)
-	vidToNode := make(map[uint32]store.Node, len(s.Nodes))
-	for _, n := range s.Nodes {
-		vidToNode[n.VectorID] = n
+	// Build VectorID → Chunk lookup map (positional index is unreliable after incremental re-index)
+	chunkByVID := make(map[uint32]store.Chunk, len(s.Chunks))
+	for _, c := range s.Chunks {
+		chunkByVID[c.VectorID] = c
 	}
 
 	var results []output.QueryResult
@@ -119,15 +130,24 @@ func runQuery(cmd *cobra.Command, args []string) error {
 		if float64(h.Score) < threshold {
 			continue
 		}
-		node, ok := vidToNode[uint32(h.ID)]
-		if !ok {
+		chunk, ok := chunkByVID[uint32(h.ID)]
+		if !ok || int(chunk.NoteID) >= len(s.Nodes) {
 			continue
 		}
-		path := node.RelPath
+		note := s.Nodes[chunk.NoteID]
+		path := note.RelPath
+		absPath := filepath.Join(indexRoot, note.RelPath)
 		if !relative {
-			path = filepath.Join(indexRoot, path)
+			path = absPath
 		}
-		results = append(results, output.QueryResult{Path: path, Score: h.Score})
+		text := indexbuild.ReadChunkText(absPath, chunk)
+		results = append(results, output.QueryResult{
+			Path:          path,
+			Score:         h.Score,
+			RelevantChunk: chunk.Heading,
+			ChunkText:     text,
+			TokenEstimate: indexbuild.EstimateTokens(text),
+		})
 	}
 
 	writer := murlicobra.NewWriter(cmd)
@@ -136,7 +156,7 @@ func runQuery(cmd *cobra.Command, args []string) error {
 		return &murli.AgentError{
 			Code:        murli.ExitUserError,
 			ErrorType:   "no_results",
-			Message:     "no semantically relevant directories found matching the query",
+			Message:     "no semantically relevant content found matching the query",
 			Suggestion:  "Try a broader natural language query, check the similarity threshold flag, or ensure your vault is indexed.",
 			Recoverable: true,
 		}

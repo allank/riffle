@@ -20,7 +20,7 @@ func TestStdioServer(t *testing.T) {
 			{Path: "security/oauth2", Score: 0.91},
 		},
 		status: indexer.Status{
-			Dirs: 12,
+			Notes: 12,
 		},
 	}
 
@@ -88,7 +88,7 @@ func TestStdioServer(t *testing.T) {
 	item = statusContent[0].(map[string]any)
 	var st map[string]any
 	require.NoError(t, json.Unmarshal([]byte(item["text"].(string)), &st))
-	assert.Equal(t, float64(12), st["dirs"])
+	assert.Equal(t, float64(12), st["notes"])
 	assert.Equal(t, "events", st["mode"])
 
 	// Response 6: unknown_method

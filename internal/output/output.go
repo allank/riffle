@@ -10,11 +10,16 @@ import (
 )
 
 type QueryResult struct {
-	Path  string
-	Score float32
+	Path          string
+	Score         float32
+	RelevantChunk string
+	ChunkText     string
+	TokenEstimate int
 }
 
-// WritePlainQuery writes one path per line (default LLM output).
+// WritePlainQuery writes one path per line (default LLM output) — kept
+// terse and unchanged even though results now carry chunk detail, so
+// existing token-efficient consumers aren't affected.
 func WritePlainQuery(w io.Writer, results []QueryResult) {
 	for _, r := range results {
 		fmt.Fprintln(w, r.Path)
@@ -24,8 +29,11 @@ func WritePlainQuery(w io.Writer, results []QueryResult) {
 // WriteJSONQuery writes structured JSON for LLM consumption.
 func WriteJSONQuery(w io.Writer, query, root string, relative bool, results []QueryResult) {
 	type jsonResult struct {
-		Path  string  `json:"path"`
-		Score float32 `json:"score"`
+		Path          string  `json:"path"`
+		Score         float32 `json:"score"`
+		RelevantChunk string  `json:"relevant_chunk"`
+		ChunkText     string  `json:"chunk_text"`
+		TokenEstimate int     `json:"token_estimate"`
 	}
 	payload := struct {
 		Query    string       `json:"query"`
@@ -38,7 +46,13 @@ func WriteJSONQuery(w io.Writer, query, root string, relative bool, results []Qu
 		Relative: relative,
 	}
 	for _, r := range results {
-		payload.Results = append(payload.Results, jsonResult{Path: r.Path, Score: r.Score})
+		payload.Results = append(payload.Results, jsonResult{
+			Path:          r.Path,
+			Score:         r.Score,
+			RelevantChunk: r.RelevantChunk,
+			ChunkText:     r.ChunkText,
+			TokenEstimate: r.TokenEstimate,
+		})
 	}
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
@@ -52,39 +66,54 @@ func WriteIndexLLM(w io.Writer, path string, changed, skipped int, exts []string
 }
 
 // WriteStatusLLM writes the LLM-mode status line.
-func WriteStatusLLM(w io.Writer, indexPath string, dirs int, sizeMB float64, stale int, exts []string, relative bool, model string, buildTime string) {
-	fmt.Fprintf(w, "index=%s dirs=%d size=%.1fMB stale=%d ext=%s relative=%v model=%s built=%s\n",
-		indexPath, dirs, sizeMB, stale, strings.Join(exts, ","), relative, model, buildTime)
+func WriteStatusLLM(w io.Writer, indexPath string, notes, chunks int, sizeMB float64, stale int, exts []string, relative bool, model string, buildTime string) {
+	fmt.Fprintf(w, "index=%s notes=%d chunks=%d size=%.1fMB stale=%d ext=%s relative=%v model=%s built=%s\n",
+		indexPath, notes, chunks, sizeMB, stale, strings.Join(exts, ","), relative, model, buildTime)
 }
 
 // Pretty styles (Lip Gloss)
 var (
-	scoreStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("2")).Bold(true)
-	pathStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("12"))
-	headerStyle = lipgloss.NewStyle().Bold(true).Underline(true)
+	scoreStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("2")).Bold(true)
+	pathStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("12"))
+	headerStyle  = lipgloss.NewStyle().Bold(true).Underline(true)
+	snippetStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
 )
 
-// WritePrettyQuery renders a human-readable scored table.
+// WritePrettyQuery renders a human-readable scored table with a snippet
+// of each matching chunk.
 func WritePrettyQuery(w io.Writer, query, root string, results []QueryResult) {
 	fmt.Fprintf(w, "\n Query: %q   root: %s\n\n", query, root)
-	fmt.Fprintf(w, "  %s  %s\n", headerStyle.Render("Score"), headerStyle.Render("Path"))
-	fmt.Fprintf(w, "  %s  %s\n", strings.Repeat("─", 5), strings.Repeat("─", 42))
 	for _, r := range results {
-		fmt.Fprintf(w, "  %s   %s\n",
+		heading := r.RelevantChunk
+		if heading == "" {
+			heading = "(no heading)"
+		}
+		fmt.Fprintf(w, " %s  %s  %s\n",
 			scoreStyle.Render(fmt.Sprintf("%.2f", r.Score)),
-			pathStyle.Render(r.Path))
+			pathStyle.Render(r.Path),
+			headerStyle.Render(heading))
+		fmt.Fprintf(w, "   %s\n\n", snippetStyle.Render(truncateSnippet(r.ChunkText, 200)))
 	}
-	fmt.Fprintln(w)
+}
+
+func truncateSnippet(s string, maxLen int) string {
+	s = strings.TrimSpace(s)
+	s = strings.ReplaceAll(s, "\n", " ")
+	if len(s) <= maxLen {
+		return s
+	}
+	return s[:maxLen] + "…"
 }
 
 // WritePrettyStatus renders human-readable index stats.
-func WritePrettyStatus(w io.Writer, indexPath string, dirs int, sizeMB float64, stale int, exts []string, relative bool, model string, buildTime string) {
+func WritePrettyStatus(w io.Writer, indexPath string, notes, chunks int, sizeMB float64, stale int, exts []string, relative bool, model string, buildTime string) {
 	label := lipgloss.NewStyle().Bold(true)
 	row := func(k, v string) {
 		fmt.Fprintf(w, " %-24s %s\n", label.Render(k), v)
 	}
 	fmt.Fprintf(w, "\n Index: %s\n %s\n", indexPath, strings.Repeat("─", 37))
-	row("Directories indexed", fmt.Sprintf("%d", dirs))
+	row("Notes indexed", fmt.Sprintf("%d", notes))
+	row("Chunks indexed", fmt.Sprintf("%d", chunks))
 	row("Stale entries", fmt.Sprintf("%d", stale))
 	row("Index size", fmt.Sprintf("%.1f MB", sizeMB))
 	row("Extensions", strings.Join(exts, ", "))

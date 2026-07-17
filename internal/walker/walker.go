@@ -11,7 +11,7 @@ import (
 
 	"github.com/allank/riffle/internal/embedder"
 	"github.com/allank/riffle/internal/merkle"
-	"github.com/allank/riffle/internal/summary"
+	"github.com/allank/riffle/internal/parser"
 )
 
 var hardExcludes = map[string]bool{
@@ -24,14 +24,40 @@ type Config struct {
 	Excludes    []string
 	MaxDepth    int
 	Concurrency int
+	// IsUnchanged reports whether a directory's recursive content hash
+	// matches what's already indexed — a true fast-skips the whole
+	// subtree's notes without even reading them.
 	IsUnchanged func(relPath string, merkleHash [32]byte) bool
+	// IsNoteUnchanged reports whether a single note's own file hash
+	// matches what's already indexed. Checked within directories that
+	// aren't fast-skipped by IsUnchanged, so editing one note doesn't
+	// force re-parsing every note in the same directory.
+	IsNoteUnchanged func(relNotePath string, fileHash [32]byte) bool
 }
 
-type Result struct {
-	RelPath    string
-	AbsPath    string
-	MerkleHash [32]byte
-	Vector     []float32
+// ChunkResult is one embedded chunk, ready for the caller to persist as a
+// store.Chunk (offsets/heading/wordcount) plus a ChunkVector entry.
+type ChunkResult struct {
+	Heading   string
+	StartByte int
+	EndByte   int
+	WordCount int
+	Vector    []float32
+}
+
+// NoteResult is one indexed note (file). When Unchanged is true, every
+// other field except RelPath/AbsPath/FileHash is zero — the caller is
+// expected to carry over the note's existing record, chunks, and vectors
+// from the previous index rather than re-deriving them.
+type NoteResult struct {
+	RelPath   string
+	AbsPath   string
+	FileHash  [32]byte
+	Unchanged bool
+	Title     string
+	NoteVector []float32
+	Chunks     []ChunkResult
+	WikiLinks  []parser.WikiLink
 }
 
 type Walker struct {
@@ -49,16 +75,29 @@ func New(cfg Config, emb embedder.Embedder) *Walker {
 }
 
 type dirInfo struct {
-	relPath    string
-	absPath    string
-	fileHashes [][32]byte
-	subdirs    []string
-	merkleHash [32]byte
+	relPath        string
+	absPath        string
+	fileHashes     [][32]byte
+	fileHashByName map[string][32]byte
+	subdirs        []string
+	merkleHash     [32]byte
 }
 
-// Walk traverses the directory tree and emits Results.
-func (w *Walker) Walk(ctx context.Context) (<-chan Result, <-chan error) {
-	results := make(chan Result, 64)
+// Walk traverses the directory tree and emits one NoteResult per matching
+// file. Directory traversal, exclusion, and depth limiting are unchanged
+// from the folder-level design; what changed is the indexed unit —
+// notes and their chunks, not folder summaries.
+//
+// One consequence of that pivot: a directory with zero matching files no
+// longer produces any result at all. The v0.4 folder-level design indexed
+// even empty directories as sparse, findable-by-path containers; there's
+// no equivalent "directory as a node" concept left once notes are the
+// unit of indexing, so that behavior isn't carried forward. A file that
+// exists but is empty or unparseable is still indexed — see
+// parseAndEmbed, which returns a minimal (zero-chunk) NoteResult rather
+// than dropping it.
+func (w *Walker) Walk(ctx context.Context) (<-chan NoteResult, <-chan error) {
+	results := make(chan NoteResult, 64)
 	errs := make(chan error, 1)
 
 	go func() {
@@ -125,6 +164,7 @@ func (w *Walker) Walk(ctx context.Context) (<-chan Result, <-chan error) {
 			}
 
 			var fileHashes [][32]byte
+			fileHashByName := make(map[string][32]byte)
 			for _, e := range entries {
 				if e.IsDir() {
 					continue
@@ -136,13 +176,16 @@ func (w *Walker) Walk(ctx context.Context) (<-chan Result, <-chan error) {
 				if infoErr != nil {
 					continue
 				}
-				fileHashes = append(fileHashes, merkle.FileHash(e.Name(), info.ModTime(), info.Size()))
+				h := merkle.FileHash(e.Name(), info.ModTime(), info.Size())
+				fileHashes = append(fileHashes, h)
+				fileHashByName[e.Name()] = h
 			}
 
 			dirs[rel] = &dirInfo{
-				relPath:    rel,
-				absPath:    path,
-				fileHashes: fileHashes,
+				relPath:        rel,
+				absPath:        path,
+				fileHashes:     fileHashes,
+				fileHashByName: fileHashByName,
 			}
 
 			return nil
@@ -187,7 +230,9 @@ func (w *Walker) Walk(ctx context.Context) (<-chan Result, <-chan error) {
 			computeMerkle(rel)
 		}
 
-		// 4. Concurrently generate summaries and embeddings for directories
+		// 4. Concurrently parse, chunk, and embed notes in each directory
+		// whose recursive hash changed. Directories whose hash is
+		// unchanged are skipped entirely — no file beneath them changed.
 		sem := make(chan struct{}, w.cfg.Concurrency)
 		var wg sync.WaitGroup
 
@@ -199,52 +244,42 @@ func (w *Walker) Walk(ctx context.Context) (<-chan Result, <-chan error) {
 			default:
 			}
 
-			wg.Add(1)
-			select {
-			case sem <- struct{}{}:
-			case <-ctx.Done():
-				wg.Done()
-				errs <- ctx.Err()
-				return
+			if w.cfg.IsUnchanged != nil && w.cfg.IsUnchanged(dInfo.relPath, dInfo.merkleHash) {
+				continue
 			}
 
-			go func(di *dirInfo) {
-				defer wg.Done()
-				defer func() { <-sem }()
-
-				// If the directory has not changed, we can completely bypass summarization and embedding!
-				if w.cfg.IsUnchanged != nil && w.cfg.IsUnchanged(di.relPath, di.merkleHash) {
-					select {
-					case results <- Result{
-						RelPath:    di.relPath,
-						AbsPath:    di.absPath,
-						MerkleHash: di.merkleHash,
-						Vector:     nil, // Indexer will reuse existing vector
-					}:
-					case <-ctx.Done():
-					}
+			for name, fileHash := range dInfo.fileHashByName {
+				wg.Add(1)
+				select {
+				case sem <- struct{}{}:
+				case <-ctx.Done():
+					wg.Done()
+					errs <- ctx.Err()
 					return
 				}
 
-				var vec []float32
-				if w.emb != nil {
-					sumText, _ := summary.Build(di.absPath, di.relPath, summary.Config{
-						Extensions: w.cfg.Extensions,
-						MaxTokens:  512,
-					})
-					vec, _ = w.emb.Embed(sumText)
-				}
+				go func(di *dirInfo, name string, fileHash [32]byte) {
+					defer wg.Done()
+					defer func() { <-sem }()
 
-				select {
-				case results <- Result{
-					RelPath:    di.relPath,
-					AbsPath:    di.absPath,
-					MerkleHash: di.merkleHash,
-					Vector:     vec,
-				}:
-				case <-ctx.Done():
-				}
-			}(dInfo)
+					relNotePath := filepath.Join(di.relPath, name)
+					absNotePath := filepath.Join(di.absPath, name)
+
+					if w.cfg.IsNoteUnchanged != nil && w.cfg.IsNoteUnchanged(relNotePath, fileHash) {
+						select {
+						case results <- NoteResult{RelPath: relNotePath, AbsPath: absNotePath, FileHash: fileHash, Unchanged: true}:
+						case <-ctx.Done():
+						}
+						return
+					}
+
+					result := w.parseAndEmbed(relNotePath, absNotePath, fileHash)
+					select {
+					case results <- result:
+					case <-ctx.Done():
+					}
+				}(dInfo, name, fileHash)
+			}
 		}
 		wg.Wait()
 	}()
@@ -252,8 +287,46 @@ func (w *Walker) Walk(ctx context.Context) (<-chan Result, <-chan error) {
 	return results, errs
 }
 
-// Count returns the number of indexable directories without embedding.
-// Used by the --pretty progress bar to show a completion percentage.
+func (w *Walker) parseAndEmbed(relPath, absPath string, fileHash [32]byte) NoteResult {
+	result := NoteResult{RelPath: relPath, AbsPath: absPath, FileHash: fileHash}
+
+	content, err := os.ReadFile(absPath)
+	if err != nil {
+		return result // treat as an empty/unreadable note — still indexed as a minimal record
+	}
+
+	note := parser.Parse(content)
+	result.Title = note.Title
+	result.WikiLinks = note.WikiLinks
+
+	if w.emb == nil {
+		return result
+	}
+
+	if note.Summary != "" {
+		if vec, err := w.emb.Embed(note.Summary); err == nil {
+			result.NoteVector = vec
+		}
+	}
+
+	for _, c := range note.Chunks {
+		vec, err := w.emb.Embed(c.Text)
+		if err != nil {
+			continue
+		}
+		result.Chunks = append(result.Chunks, ChunkResult{
+			Heading:   c.Heading,
+			StartByte: c.StartByte,
+			EndByte:   c.EndByte,
+			WordCount: c.WordCount,
+			Vector:    vec,
+		})
+	}
+	return result
+}
+
+// Count returns the number of directories that will be walked, without
+// parsing or embedding. Used by the --pretty progress bar.
 func (w *Walker) Count(ctx context.Context) int {
 	var n int
 	filepath.WalkDir(w.cfg.Root, func(path string, d fs.DirEntry, err error) error {

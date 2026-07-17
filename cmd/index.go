@@ -15,6 +15,7 @@ import (
 	murlicobra "github.com/allank/murli/cobra"
 	"github.com/allank/riffle/internal/config"
 	"github.com/allank/riffle/internal/embedder"
+	"github.com/allank/riffle/internal/indexbuild"
 	"github.com/allank/riffle/internal/output"
 	"github.com/allank/riffle/internal/store"
 	"github.com/allank/riffle/internal/vector"
@@ -30,7 +31,7 @@ func init() {
 	indexCmd.Flags().Bool("pretty", false, "Show progress")
 
 	murlicobra.Annotate(indexCmd, murli.Metadata{
-		AgentDescription: "Builds or updates the semantic directory summary index recursively. Uses bottom-up Merkle Tree propagation for incremental O(1) change detection and caching.",
+		AgentDescription: "Builds or updates the semantic note/chunk index recursively. Uses bottom-up Merkle Tree propagation for incremental O(1) change detection and caching.",
 		WhenToUse:        "Use when you want to create an index for a folder or refresh an existing index after directories or markdown files have changed.",
 		Idempotent:       true,
 		Arguments: []murli.ArgumentMetadata{
@@ -41,8 +42,8 @@ func init() {
 			Description: "Summary of indexed files and duration",
 			Shape: map[string]any{
 				"path":             "string (absolute path of the index root)",
-				"changed":          "int (count of directories updated/indexed)",
-				"skipped":          "int (count of unchanged cached directories skipped)",
+				"changed":          "int (count of notes updated/indexed)",
+				"skipped":          "int (count of unchanged cached notes skipped)",
 				"extensions":       "[]string (file extensions processed)",
 				"duration_seconds": "float (elapsed time in seconds)",
 			},
@@ -101,13 +102,15 @@ func runIndex(cmd *cobra.Command, args []string) error {
 	// different embedding model (or an unsupported format version) has
 	// vectors that aren't comparable to what the current model would
 	// produce — treat it the same as no existing index, forcing every
-	// node to be seen as dirty (see IsUnchanged below), i.e. a full
+	// note to be seen as dirty (see IsNoteUnchanged below), i.e. a full
 	// re-embed, without erroring or requiring the caller to pass --full.
 	var existing *store.Store
 	if !full {
-		if idx, err := vector.New(384, 0); err == nil {
-			if s, err := store.Open(indexPath, idx); err == nil && !s.ModelMismatch(embedder.ModelName) {
-				existing = s
+		if noteIdx, err := vector.New(384, 0); err == nil {
+			if chunkIdx, err := vector.New(384, 0); err == nil {
+				if s, err := store.Open(indexPath, noteIdx, chunkIdx); err == nil && !s.ModelMismatch(embedder.ModelName) {
+					existing = s
+				}
 			}
 		}
 	}
@@ -117,13 +120,12 @@ func runIndex(cmd *cobra.Command, args []string) error {
 		Extensions:  cfg.Ext,
 		MaxDepth:    cfg.Depth,
 		Concurrency: cfg.Concurrency,
-		IsUnchanged: func(relPath string, merkleHash [32]byte) bool {
-			if existing != nil {
-				if node, ok := existing.NodeByPath(relPath); ok {
-					return node.MerkleHash == merkleHash
-				}
+		IsNoteUnchanged: func(relNotePath string, fileHash [32]byte) bool {
+			if existing == nil {
+				return false
 			}
-			return false
+			node, ok := existing.NodeByPath(relNotePath)
+			return ok && node.MerkleHash == fileHash
 		},
 	}
 	w := walker.New(wCfg, emb)
@@ -133,48 +135,29 @@ func runIndex(cmd *cobra.Command, args []string) error {
 
 	newStore := store.New(root, cfg.Ext)
 	newStore.SetModel(embedder.ModelName)
-	idx, err := vector.New(384, 1000)
+	noteIdx, err := vector.New(384, 1000)
 	if err != nil {
 		return err
 	}
-	newStore.Vector = idx
+	chunkIdx, err := vector.New(384, 1000)
+	if err != nil {
+		return err
+	}
+	newStore.Vector = noteIdx
+	newStore.ChunkVector = chunkIdx
 
 	// Atomic counters so the progress ticker goroutine can read them safely.
 	var changed, skipped atomic.Int64
-	var nextVID uint32
 
-	processOne := func(r walker.Result) {
-		vid := nextVID
-		nextVID++
-
-		if existing != nil {
-			if existNode, ok := existing.NodeByPath(r.RelPath); ok {
-				if existNode.MerkleHash == r.MerkleHash {
-					if existing.Vector != nil {
-						if vec, ok := existing.Vector.Get(uint64(existNode.VectorID)); ok {
-							_ = idx.Add(uint64(vid), vec)
-						}
-					}
-					newStore.AddNode(store.Node{
-						RelPath:    r.RelPath,
-						MerkleHash: r.MerkleHash,
-						VectorID:   vid,
-						MTime:      existNode.MTime,
-					})
-					skipped.Add(1)
-					return
-				}
+	processOne := func(r walker.NoteResult) {
+		if r.Unchanged {
+			if existing != nil {
+				indexbuild.CarryOverNote(existing, r.RelPath, newStore, noteIdx, chunkIdx)
 			}
+			skipped.Add(1)
+			return
 		}
-
-		if r.Vector != nil {
-			_ = idx.Add(uint64(vid), r.Vector)
-		}
-		newStore.AddNode(store.Node{
-			RelPath:    r.RelPath,
-			MerkleHash: r.MerkleHash,
-			VectorID:   vid,
-		})
+		indexbuild.AddNote(newStore, noteIdx, chunkIdx, r)
 		changed.Add(1)
 	}
 

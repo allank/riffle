@@ -28,14 +28,15 @@ func init() {
 			Type:        "json",
 			Description: "Index statistics",
 			Shape: map[string]any{
-				"index_path":        "string (absolute path to index.bin)",
-				"directories_count": "int (number of directories indexed)",
-				"stale_entries":     "int (count of stale entries waiting for re-index)",
-				"index_size_mb":     "float (size of index file in megabytes)",
-				"extensions":        "[]string (indexed file extensions)",
-				"relative_paths":    "bool (whether paths are relative)",
-				"embedding_model":   "string (name of the model used)",
-				"last_built":        "string (RFC3339 timestamp)",
+				"index_path":      "string (absolute path to index.bin)",
+				"notes_count":     "int (number of notes indexed)",
+				"chunks_count":    "int (number of chunks indexed)",
+				"stale_entries":   "int (count of stale entries waiting for re-index)",
+				"index_size_mb":   "float (size of index file in megabytes)",
+				"extensions":      "[]string (indexed file extensions)",
+				"relative_paths":  "bool (whether paths are relative)",
+				"embedding_model": "string (name of the model used)",
+				"last_built":      "string (RFC3339 timestamp)",
 			},
 		},
 		Examples: []string{
@@ -64,8 +65,9 @@ func runStatus(cmd *cobra.Command, args []string) error {
 	}
 	indexPath := filepath.Join(indexRoot, ".riffle", "index.bin")
 
-	idx, _ := vector.New(384, 0)
-	s, err := store.Open(indexPath, idx)
+	noteIdx, _ := vector.New(384, 0)
+	chunkIdx, _ := vector.New(384, 0)
+	s, err := store.Open(indexPath, noteIdx, chunkIdx)
 	if err != nil {
 		return fmt.Errorf("open index: %w", err)
 	}
@@ -76,27 +78,30 @@ func runStatus(cmd *cobra.Command, args []string) error {
 	}
 	sizeMB := float64(info.Size()) / (1024 * 1024)
 	buildTime := time.Unix(s.Header.BuildTime, 0).UTC().Format(time.RFC3339)
+	notes := int(s.Header.NoteCount)
+	chunks := len(s.Chunks)
 
 	writer := murlicobra.NewWriter(cmd)
 
 	if writer.IsTTY() {
 		if pretty {
-			output.WritePrettyStatus(os.Stdout, indexPath, int(s.Header.DirCount), sizeMB,
+			output.WritePrettyStatus(os.Stdout, indexPath, notes, chunks, sizeMB,
 				0, s.ExtList, true, s.Model, buildTime)
 		} else {
-			output.WriteStatusLLM(os.Stdout, indexPath, int(s.Header.DirCount), sizeMB,
+			output.WriteStatusLLM(os.Stdout, indexPath, notes, chunks, sizeMB,
 				0, s.ExtList, true, s.Model, buildTime)
 		}
 	} else {
 		payload := map[string]any{
-			"index_path":        indexPath,
-			"directories_count": int(s.Header.DirCount),
-			"stale_entries":     0,
-			"index_size_mb":     sizeMB,
-			"extensions":        s.ExtList,
-			"relative_paths":    true,
-			"embedding_model":   s.Model,
-			"last_built":        buildTime,
+			"index_path":      indexPath,
+			"notes_count":     notes,
+			"chunks_count":    chunks,
+			"stale_entries":   0,
+			"index_size_mb":   sizeMB,
+			"extensions":      s.ExtList,
+			"relative_paths":  true,
+			"embedding_model": s.Model,
+			"last_built":      buildTime,
 		}
 		writer.WriteSuccess("", payload)
 	}
