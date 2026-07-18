@@ -3,8 +3,9 @@ GO      := go
 VERSION := $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
 LDFLAGS := -X github.com/allank/riffle/cmd.Version=$(VERSION)
 GOFLAGS := -trimpath -ldflags "$(LDFLAGS)"
+PREFIX  ?= $(shell $(GO) env GOPATH)/bin
 
-.PHONY: build test fetch-model clean clean-bin build-release build-darwin-arm64 build-darwin-amd64 build-linux-amd64 build-linux-arm64 tag
+.PHONY: build test fetch-model clean clean-bin build-release build-darwin-arm64 build-darwin-amd64 build-linux-amd64 build-linux-arm64 tag install uninstall
 
 build: fetch-model
 	$(GO) build $(GOFLAGS) -o $(BINARY) .
@@ -36,6 +37,17 @@ clean-bin:
 
 build-release: fetch-model
 	$(GO) build $(GOFLAGS) -tags embedmodel -o $(BINARY) .
+
+# Builds a self-contained binary (model weights embedded, no
+# RIFFLE_MODEL_PATH/RIFFLE_TOKENIZER_PATH needed at runtime) and copies
+# it to PREFIX (default: $(go env GOPATH)/bin — override with
+# `make install PREFIX=/usr/local/bin`).
+install: build-release
+	install -d $(PREFIX)
+	install -m 755 $(BINARY) $(PREFIX)/$(BINARY)
+
+uninstall:
+	rm -f $(PREFIX)/$(BINARY)
 
 build-darwin-arm64:
 	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 $(GO) build $(GOFLAGS) -o $(BINARY)-darwin-arm64 .
