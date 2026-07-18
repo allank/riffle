@@ -28,6 +28,7 @@ func init() {
 	indexCmd.Flags().Bool("full", false, "Force full re-index")
 	indexCmd.Flags().Int("depth", 0, "Maximum directory depth (0=unlimited)")
 	indexCmd.Flags().StringSlice("ext", nil, "File extensions to include")
+	indexCmd.Flags().StringSlice("exclude", nil, "Directory names or relative paths to exclude from walking and indexing")
 	indexCmd.Flags().Int("concurrency", 0, "Goroutine count (0=NumCPU)")
 	indexCmd.Flags().Bool("pretty", false, "Show progress")
 
@@ -78,6 +79,9 @@ func runIndex(cmd *cobra.Command, args []string) error {
 	if d, _ := cmd.Flags().GetInt("depth"); d > 0 {
 		cfg.Depth = d
 	}
+	if ex, _ := cmd.Flags().GetStringSlice("exclude"); len(ex) > 0 {
+		cfg.Exclude = append(cfg.Exclude, ex...)
+	}
 	if c, _ := cmd.Flags().GetInt("concurrency"); c > 0 {
 		cfg.Concurrency = c
 	}
@@ -119,6 +123,7 @@ func runIndex(cmd *cobra.Command, args []string) error {
 	wCfg := walker.Config{
 		Root:        root,
 		Extensions:  cfg.Ext,
+		Excludes:    cfg.Exclude,
 		MaxDepth:    cfg.Depth,
 		Concurrency: cfg.Concurrency,
 		IsNoteUnchanged: func(relNotePath string, fileHash [32]byte) bool {
