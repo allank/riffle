@@ -66,37 +66,14 @@ func Subgraph(s *store.Store, seedPath string, depth int, edgeTypes []string) (S
 		return SubgraphResult{}, err
 	}
 
-	neighbors := make(map[uint32][]uint32, len(s.Nodes))
-	for _, e := range s.Edges {
-		if !allow[e.Type] {
-			continue
-		}
-		neighbors[e.SourceID] = append(neighbors[e.SourceID], e.TargetID)
-		neighbors[e.TargetID] = append(neighbors[e.TargetID], e.SourceID)
-	}
+	steps := bfsFrom(s, seedNoteID, depth, allow)
 
-	hopOf := map[uint32]int{seedNoteID: 0}
-	frontier := []uint32{seedNoteID}
-	for hop := 1; hop <= depth && len(frontier) > 0; hop++ {
-		var next []uint32
-		for _, id := range frontier {
-			for _, other := range neighbors[id] {
-				if _, seen := hopOf[other]; seen {
-					continue
-				}
-				hopOf[other] = hop
-				next = append(next, other)
-			}
-		}
-		frontier = next
-	}
-
-	nodes := make([]SubgraphNode, 0, len(hopOf))
-	for id, hop := range hopOf {
+	nodes := make([]SubgraphNode, 0, len(steps))
+	for id, st := range steps {
 		if !validNoteID(s, id) {
 			continue
 		}
-		nodes = append(nodes, SubgraphNode{Path: s.Nodes[id].RelPath, Hop: hop})
+		nodes = append(nodes, SubgraphNode{Path: s.Nodes[id].RelPath, Hop: st.hop})
 	}
 	sort.Slice(nodes, func(i, j int) bool {
 		if nodes[i].Hop != nodes[j].Hop {
@@ -110,8 +87,8 @@ func Subgraph(s *store.Store, seedPath string, depth int, edgeTypes []string) (S
 		if !allow[e.Type] {
 			continue
 		}
-		_, srcIn := hopOf[e.SourceID]
-		_, dstIn := hopOf[e.TargetID]
+		_, srcIn := steps[e.SourceID]
+		_, dstIn := steps[e.TargetID]
 		if !srcIn || !dstIn {
 			continue
 		}
@@ -137,6 +114,57 @@ func Subgraph(s *store.Store, seedPath string, depth int, edgeTypes []string) (S
 	})
 
 	return SubgraphResult{Seed: s.Nodes[seedNoteID].RelPath, Nodes: nodes, Edges: edges}, nil
+}
+
+// bfsStep records how one note was first reached during a bounded BFS
+// from a seed: its hop distance, the edge used to reach it, and the
+// note it was reached from. via/parent are zero-valued for the seed
+// itself, which path-reconstructing callers (see ReachedVia) never walk
+// past.
+type bfsStep struct {
+	hop    int
+	via    store.Edge
+	parent uint32
+}
+
+// bfsFrom performs a hop-bounded BFS from seedID over s.Edges filtered
+// to allow, traversing each edge in both directions — an inbound edge
+// counts as a connection to explore, not just outbound (see Subgraph's
+// doc comment). Shared by Subgraph (induced-subgraph node/edge
+// discovery) and ReachedVia (path reconstruction via the parent
+// pointers this also records) so the traversal mechanics are written
+// once, per ticket #10's "no independent traversal implementation"
+// requirement.
+func bfsFrom(s *store.Store, seedID uint32, depth int, allow map[store.EdgeType]bool) map[uint32]bfsStep {
+	type neighborEdge struct {
+		other uint32
+		edge  store.Edge
+	}
+	neighbors := make(map[uint32][]neighborEdge, len(s.Nodes))
+	for _, e := range s.Edges {
+		if !allow[e.Type] {
+			continue
+		}
+		neighbors[e.SourceID] = append(neighbors[e.SourceID], neighborEdge{e.TargetID, e})
+		neighbors[e.TargetID] = append(neighbors[e.TargetID], neighborEdge{e.SourceID, e})
+	}
+
+	steps := map[uint32]bfsStep{seedID: {hop: 0}}
+	frontier := []uint32{seedID}
+	for hop := 1; hop <= depth && len(frontier) > 0; hop++ {
+		var next []uint32
+		for _, id := range frontier {
+			for _, ne := range neighbors[id] {
+				if _, seen := steps[ne.other]; seen {
+					continue
+				}
+				steps[ne.other] = bfsStep{hop: hop, via: ne.edge, parent: id}
+				next = append(next, ne.other)
+			}
+		}
+		frontier = next
+	}
+	return steps
 }
 
 // validNoteID reports whether id is a valid index into s.Nodes — a

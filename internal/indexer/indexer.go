@@ -31,6 +31,29 @@ type QueryResult struct {
 	// consumer can tell a well-linked hub apart from an isolated note
 	// without a second lookup.
 	CentralityScore float32 `json:"centrality_score"`
+	// ReachedVia is the edge path connecting this result to the nearest
+	// sufficiently-central note within a small hop bound — see
+	// indexbuild.ReachedVia. Empty if the note is already central,
+	// isolated, or has no such note reachable within the bound.
+	ReachedVia []ReachedViaStep `json:"reached_via,omitempty"`
+}
+
+// ReachedViaStep is one hop in a QueryResult's ReachedVia path, JSON-
+// tagged for direct CLI/MCP consumption.
+type ReachedViaStep struct {
+	EdgeType string `json:"edge_type"`
+	Path     string `json:"path"`
+}
+
+func reachedViaJSON(steps []indexbuild.ReachedViaStep) []ReachedViaStep {
+	if len(steps) == 0 {
+		return nil
+	}
+	out := make([]ReachedViaStep, len(steps))
+	for i, s := range steps {
+		out[i] = ReachedViaStep{EdgeType: s.EdgeType.String(), Path: s.Path}
+	}
+	return out
 }
 
 // Status holds index health information returned to callers.
@@ -218,6 +241,7 @@ func (m *Manager) Query(ctx context.Context, q string, top int, threshold float6
 			ChunkText:       h.ChunkText,
 			TokenEstimate:   h.TokenEstimate,
 			CentralityScore: h.CentralityScore,
+			ReachedVia:      reachedViaJSON(h.ReachedVia),
 		})
 	}
 	return results, nil

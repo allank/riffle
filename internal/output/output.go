@@ -20,6 +20,33 @@ type QueryResult struct {
 	// CentralityScore is the note's stored PageRank centrality — see
 	// ADR-0004.
 	CentralityScore float32 `json:"centrality_score"`
+	// ReachedVia is the edge path connecting this result to the nearest
+	// sufficiently-central note within a small hop bound — see
+	// indexbuild.ReachedVia.
+	ReachedVia []ReachedViaStep `json:"reached_via,omitempty"`
+}
+
+// ReachedViaStep is one hop in a QueryResult's ReachedVia path, JSON-
+// tagged for direct CLI consumption.
+type ReachedViaStep struct {
+	EdgeType string `json:"edge_type"`
+	Path     string `json:"path"`
+}
+
+// ReachedViaFromIndexbuild converts indexbuild.Hit's ReachedVia steps
+// into this package's JSON-tagged ReachedViaStep, the same conversion
+// internal/indexer does for the MCP path — kept here too since
+// cmd/query.go builds output.QueryResult directly from indexbuild.Hit,
+// not via indexer.QueryResult.
+func ReachedViaFromIndexbuild(steps []indexbuild.ReachedViaStep) []ReachedViaStep {
+	if len(steps) == 0 {
+		return nil
+	}
+	out := make([]ReachedViaStep, len(steps))
+	for i, s := range steps {
+		out[i] = ReachedViaStep{EdgeType: s.EdgeType.String(), Path: s.Path}
+	}
+	return out
 }
 
 // WritePlainQuery writes one path per line (default LLM output) — kept
@@ -34,12 +61,13 @@ func WritePlainQuery(w io.Writer, results []QueryResult) {
 // WriteJSONQuery writes structured JSON for LLM consumption.
 func WriteJSONQuery(w io.Writer, query, root string, relative bool, results []QueryResult) {
 	type jsonResult struct {
-		Path            string  `json:"path"`
-		Score           float32 `json:"score"`
-		RelevantChunk   string  `json:"relevant_chunk"`
-		ChunkText       string  `json:"chunk_text"`
-		TokenEstimate   int     `json:"token_estimate"`
-		CentralityScore float32 `json:"centrality_score"`
+		Path            string           `json:"path"`
+		Score           float32          `json:"score"`
+		RelevantChunk   string           `json:"relevant_chunk"`
+		ChunkText       string           `json:"chunk_text"`
+		TokenEstimate   int              `json:"token_estimate"`
+		CentralityScore float32          `json:"centrality_score"`
+		ReachedVia      []ReachedViaStep `json:"reached_via,omitempty"`
 	}
 	payload := struct {
 		Query    string       `json:"query"`
@@ -59,6 +87,7 @@ func WriteJSONQuery(w io.Writer, query, root string, relative bool, results []Qu
 			ChunkText:       r.ChunkText,
 			TokenEstimate:   r.TokenEstimate,
 			CentralityScore: r.CentralityScore,
+			ReachedVia:      r.ReachedVia,
 		})
 	}
 	enc := json.NewEncoder(w)

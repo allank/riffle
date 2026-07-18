@@ -43,6 +43,7 @@ func init() {
 				"chunk_text":       "string (the matching chunk's text)",
 				"token_estimate":   "int (rough token count of chunk_text)",
 				"centrality_score": "float (the note's PageRank centrality; already factored into ranking as a small additive boost, see ADR-0004)",
+				"reached_via":      "[]object (edge path -- edge_type, path -- connecting this result to the nearest sufficiently-central note within a small hop bound; empty if already central, isolated, or none reachable)",
 			},
 		},
 		Examples: []string{
@@ -125,6 +126,7 @@ func runQuery(cmd *cobra.Command, args []string) error {
 			ChunkText:       h.ChunkText,
 			TokenEstimate:   h.TokenEstimate,
 			CentralityScore: h.CentralityScore,
+			ReachedVia:      output.ReachedViaFromIndexbuild(h.ReachedVia),
 		})
 	}
 

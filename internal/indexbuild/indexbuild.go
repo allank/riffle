@@ -323,6 +323,11 @@ type Hit struct {
 	// already influenced that rank via fuseRRF's additive boost (see
 	// ADR-0004).
 	CentralityScore float32
+	// ReachedVia is the edge path connecting this result to the nearest
+	// sufficiently-central note within ReachedViaHopBound hops (see
+	// ReachedVia) — empty if the note is already central, isolated, or
+	// has no such note reachable within the bound.
+	ReachedVia []ReachedViaStep
 }
 
 // chunkRecallHit is one note's best-scoring chunk from HNSW recall, plus
@@ -485,6 +490,7 @@ func resolveHits(s *store.Store, root string, queryVec []float32, fusedNoteIDs [
 			ChunkText:       text,
 			TokenEstimate:   EstimateTokens(text),
 			CentralityScore: note.CentralityScore,
+			ReachedVia:      ReachedVia(s, noteID),
 		})
 	}
 	return hits

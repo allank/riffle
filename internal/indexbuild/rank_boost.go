@@ -31,11 +31,23 @@ const PageRankBoostMax = 0.01
 // formula itself has a focused, direct unit test independent of the
 // full recall/fusion pipeline — see ADR-0004 for why this is additive.
 func PageRankBoost(centrality float32, minLog, maxLog float64) float64 {
+	return normalizedCentrality(centrality, minLog, maxLog) * PageRankBoostMax
+}
+
+// normalizedCentrality returns a note's PageRank centrality on a plain
+// [0,1] scale — log(1+centrality), min-max scaled against [minLog,
+// maxLog] (see centralityLogRange) — with no notion of "boost" attached.
+// PageRankBoost multiplies this by PageRankBoostMax for query-time
+// ranking; ReachedVia compares it directly against
+// ReachedViaCentralityThreshold, since "sufficiently central" is a
+// threshold question, not a boost-magnitude one. Shared so the two
+// callers can't drift onto two different definitions of "central."
+func normalizedCentrality(centrality float32, minLog, maxLog float64) float64 {
 	if maxLog <= minLog {
 		return 0
 	}
 	logC := math.Log1p(float64(centrality))
-	return (logC - minLog) / (maxLog - minLog) * PageRankBoostMax
+	return (logC - minLog) / (maxLog - minLog)
 }
 
 // centralityLogRange returns the min and max of log(1+centrality_score)
