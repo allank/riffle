@@ -61,6 +61,31 @@ Three paths. No scores, no decorations, no colour codes. An agent can paste this
 
 ---
 
+## Upgrading from an Earlier Build
+
+Riffle went through a significant rebuild (see `docs/riffle-architecture-v2.md` and `docs/adr/`). If you have an index from an earlier build, a few things to know before you reindex.
+
+**What changed.** The index moved from folder-level summaries to note/chunk-level retrieval — each note is parsed, chunked at heading/paragraph boundaries, and embedded individually rather than summarised as part of its containing folder. Keyword search (BM25) now runs alongside semantic search, fused via Reciprocal Rank Fusion. A graph layer (explicit wikilinks, semantic k-NN, shared tags) and PageRank centrality now inform ranking, explorable directly via `riffle graph`. The embedding model changed too: `all-MiniLM-L6-v2` via ONNX Runtime was replaced with `BAAI/bge-small-en-v1.5` via a hand-written pure-Go forward pass — no ONNX Runtime, no CGo, no C compiler needed to build (see ADR-0002).
+
+**Clean and reindex.** The on-disk index format has changed repeatedly across this rebuild. An incompatible old index is auto-detected and triggers a full rebuild on its own, so nothing will silently misbehave — but the cleanest migration path is still to start fresh rather than rely on that fallback:
+
+```bash
+riffle clean
+riffle index ~/vault --full
+```
+
+**Performance, honestly.** The pure-Go embedder is not yet optimised — roughly 14x slower per embedding than the ONNX Runtime it replaced (~154ms vs ~11ms, unoptimised), a deliberate tradeoff to drop the CGo/ONNX build dependency. A first full index of a large vault is genuinely CPU-bound and can take a while; it runs at `--concurrency` (default: all your CPU cores), so expect it to use everything it can get. Optimisation (float32 arithmetic, raw slice access, parallel attention heads across the forward pass) is planned but not done yet. Subsequent runs only re-embed changed notes, so this cost is mostly a one-time tax per full rebuild, not a steady-state one.
+
+**Vault hygiene.** Riffle only embeds files matching `--ext` (default `.md`), but it still has to *walk* every directory in the tree to find them — including ones full of non-Markdown content. If you have code repositories, large binary asset dumps, or other non-Markdown projects sitting inside the vault, the most effective fix is to move them out entirely (nothing to walk, nothing to reindex). If something genuinely needs to stay, exclude it explicitly:
+
+```bash
+riffle index ~/vault --exclude my-project,large-attachments-folder
+```
+
+Excluded directories are skipped entirely during the walk — no directory listing, no stat calls on their contents — not just filtered out afterward.
+
+---
+
 ## Commands
 
 ### `riffle index <path>`
