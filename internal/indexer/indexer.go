@@ -25,6 +25,12 @@ type QueryResult struct {
 	RelevantChunk string  `json:"relevant_chunk"`
 	ChunkText     string  `json:"chunk_text"`
 	TokenEstimate int     `json:"token_estimate"`
+	// CentralityScore is the note's stored PageRank centrality — see
+	// ADR-0004. It already influenced this result's rank via
+	// indexbuild.Query's additive boost; reported here too so a
+	// consumer can tell a well-linked hub apart from an isolated note
+	// without a second lookup.
+	CentralityScore float32 `json:"centrality_score"`
 }
 
 // Status holds index health information returned to callers.
@@ -206,11 +212,12 @@ func (m *Manager) Query(ctx context.Context, q string, top int, threshold float6
 	results := make([]QueryResult, 0, len(hits))
 	for _, h := range hits {
 		results = append(results, QueryResult{
-			Path:          h.Path,
-			Score:         h.Score,
-			RelevantChunk: h.RelevantChunk,
-			ChunkText:     h.ChunkText,
-			TokenEstimate: h.TokenEstimate,
+			Path:            h.Path,
+			Score:           h.Score,
+			RelevantChunk:   h.RelevantChunk,
+			ChunkText:       h.ChunkText,
+			TokenEstimate:   h.TokenEstimate,
+			CentralityScore: h.CentralityScore,
 		})
 	}
 	return results, nil

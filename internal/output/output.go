@@ -12,11 +12,14 @@ import (
 )
 
 type QueryResult struct {
-	Path          string
-	Score         float32
-	RelevantChunk string
-	ChunkText     string
-	TokenEstimate int
+	Path          string  `json:"path"`
+	Score         float32 `json:"score"`
+	RelevantChunk string  `json:"relevant_chunk"`
+	ChunkText     string  `json:"chunk_text"`
+	TokenEstimate int     `json:"token_estimate"`
+	// CentralityScore is the note's stored PageRank centrality — see
+	// ADR-0004.
+	CentralityScore float32 `json:"centrality_score"`
 }
 
 // WritePlainQuery writes one path per line (default LLM output) — kept
@@ -31,11 +34,12 @@ func WritePlainQuery(w io.Writer, results []QueryResult) {
 // WriteJSONQuery writes structured JSON for LLM consumption.
 func WriteJSONQuery(w io.Writer, query, root string, relative bool, results []QueryResult) {
 	type jsonResult struct {
-		Path          string  `json:"path"`
-		Score         float32 `json:"score"`
-		RelevantChunk string  `json:"relevant_chunk"`
-		ChunkText     string  `json:"chunk_text"`
-		TokenEstimate int     `json:"token_estimate"`
+		Path            string  `json:"path"`
+		Score           float32 `json:"score"`
+		RelevantChunk   string  `json:"relevant_chunk"`
+		ChunkText       string  `json:"chunk_text"`
+		TokenEstimate   int     `json:"token_estimate"`
+		CentralityScore float32 `json:"centrality_score"`
 	}
 	payload := struct {
 		Query    string       `json:"query"`
@@ -49,11 +53,12 @@ func WriteJSONQuery(w io.Writer, query, root string, relative bool, results []Qu
 	}
 	for _, r := range results {
 		payload.Results = append(payload.Results, jsonResult{
-			Path:          r.Path,
-			Score:         r.Score,
-			RelevantChunk: r.RelevantChunk,
-			ChunkText:     r.ChunkText,
-			TokenEstimate: r.TokenEstimate,
+			Path:            r.Path,
+			Score:           r.Score,
+			RelevantChunk:   r.RelevantChunk,
+			ChunkText:       r.ChunkText,
+			TokenEstimate:   r.TokenEstimate,
+			CentralityScore: r.CentralityScore,
 		})
 	}
 	enc := json.NewEncoder(w)

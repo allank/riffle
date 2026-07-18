@@ -317,6 +317,12 @@ type Hit struct {
 	RelevantChunk string
 	ChunkText     string
 	TokenEstimate int
+	// CentralityScore is the note's stored PageRank centrality (see
+	// store.Node.CentralityScore) — reported alongside Score for
+	// visibility into why a result ranked where it did, even though it
+	// already influenced that rank via fuseRRF's additive boost (see
+	// ADR-0004).
+	CentralityScore float32
 }
 
 // chunkRecallHit is one note's best-scoring chunk from HNSW recall, plus
@@ -352,7 +358,7 @@ func Query(s *store.Store, root string, emb embedder.Embedder, queryText string,
 	}
 	bm25Rank := recallByBM25(s, queryText, candidateK)
 
-	fused := fuseRRF(chunkRecall, bm25Rank)
+	fused := fuseRRF(s, chunkRecall, bm25Rank)
 	return resolveHits(s, root, vec, fused, chunkRecall, top, threshold), nil
 }
 
@@ -395,9 +401,13 @@ func recallByBM25(s *store.Store, queryText string, candidateK int) map[uint32]i
 }
 
 // fuseRRF combines the chunk-recall and BM25-recall rankings into one
-// note ranking via Reciprocal Rank Fusion, returning note IDs sorted by
-// fused score descending (ties broken by note ID for determinism).
-func fuseRRF(chunkRecall map[uint32]chunkRecallHit, bm25Rank map[uint32]int) []uint32 {
+// note ranking via Reciprocal Rank Fusion, then applies each note's
+// additive PageRank boost (log(1+centrality_score), min-max scaled into
+// [0, PageRankBoostMax] — see ADR-0004 and PageRankBoost) before sorting,
+// so a well-linked note can nudge ahead on a close call without ever
+// overturning a genuine RRF gap. Returns note IDs sorted by boosted score
+// descending (ties broken by note ID for determinism).
+func fuseRRF(s *store.Store, chunkRecall map[uint32]chunkRecallHit, bm25Rank map[uint32]int) []uint32 {
 	fused := make(map[uint32]float64, len(chunkRecall)+len(bm25Rank))
 	for noteID, hit := range chunkRecall {
 		fused[noteID] += 1.0 / float64(rrfK+hit.rank)
@@ -406,12 +416,22 @@ func fuseRRF(chunkRecall map[uint32]chunkRecallHit, bm25Rank map[uint32]int) []u
 		fused[noteID] += 1.0 / float64(rrfK+rank)
 	}
 
-	noteIDs := make([]uint32, 0, len(fused))
-	for id := range fused {
+	minLog, maxLog := centralityLogRange(s)
+	boosted := make(map[uint32]float64, len(fused))
+	for noteID, score := range fused {
+		var centrality float32
+		if int(noteID) < len(s.Nodes) {
+			centrality = s.Nodes[noteID].CentralityScore
+		}
+		boosted[noteID] = score + PageRankBoost(centrality, minLog, maxLog)
+	}
+
+	noteIDs := make([]uint32, 0, len(boosted))
+	for id := range boosted {
 		noteIDs = append(noteIDs, id)
 	}
 	sort.Slice(noteIDs, func(i, j int) bool {
-		si, sj := fused[noteIDs[i]], fused[noteIDs[j]]
+		si, sj := boosted[noteIDs[i]], boosted[noteIDs[j]]
 		if si != sj {
 			return si > sj
 		}
@@ -458,12 +478,13 @@ func resolveHits(s *store.Store, root string, queryVec []float32, fusedNoteIDs [
 		note := s.Nodes[noteID]
 		text := ReadChunkText(filepath.Join(root, note.RelPath), chunk)
 		hits = append(hits, Hit{
-			NoteID:        noteID,
-			Path:          note.RelPath,
-			Score:         score,
-			RelevantChunk: chunk.Heading,
-			ChunkText:     text,
-			TokenEstimate: EstimateTokens(text),
+			NoteID:          noteID,
+			Path:            note.RelPath,
+			Score:           score,
+			RelevantChunk:   chunk.Heading,
+			ChunkText:       text,
+			TokenEstimate:   EstimateTokens(text),
+			CentralityScore: note.CentralityScore,
 		})
 	}
 	return hits

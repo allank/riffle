@@ -9,4 +9,4 @@ We're normalizing centrality into a small bounded range (`log(1 + pagerank)`, mi
 ## Consequences
 
 - Query relevance is protected from hub-note dominance; centrality only matters when RRF scores are already close.
-- The normalization range (e.g. `[0, 0.1]`) is a tunable that needs calibrating against real query behavior once built — not a fixed constant assumed correct on paper.
+- The normalization range is a tunable that needs calibrating against real query behavior once built — not a fixed constant assumed correct on paper. The `[0, 0.1]` example floated above turned out to be miscalibrated: with `rrfK=60`, two lists' worth of RRF mass tops out around `2/61≈0.033`, so a `0.1` boost isn't a tie-breaker at all — it's large enough to swamp genuine relevance gaps, confirmed by a real regression in a BM25-rescue test (a well-linked note outranked the one note uniquely matching the query's exact keyword). Implemented instead at `0.01` (`internal/indexbuild.PageRankBoostMax`), comfortably under that ~0.033 ceiling — still a starting value, not a settled one.

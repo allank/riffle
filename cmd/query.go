@@ -37,11 +37,12 @@ func init() {
 			Type:        "json",
 			Description: "Ranked list of matching chunks with their parent note path and similarity score",
 			Shape: map[string]any{
-				"path":           "string (relative or absolute path to the note containing the match)",
-				"score":          "float (cosine similarity score, 0.0 to 1.0)",
-				"relevant_chunk": "string (heading context of the matching chunk)",
-				"chunk_text":     "string (the matching chunk's text)",
-				"token_estimate": "int (rough token count of chunk_text)",
+				"path":             "string (relative or absolute path to the note containing the match)",
+				"score":            "float (cosine similarity score, 0.0 to 1.0)",
+				"relevant_chunk":   "string (heading context of the matching chunk)",
+				"chunk_text":       "string (the matching chunk's text)",
+				"token_estimate":   "int (rough token count of chunk_text)",
+				"centrality_score": "float (the note's PageRank centrality; already factored into ranking as a small additive boost, see ADR-0004)",
 			},
 		},
 		Examples: []string{
@@ -118,11 +119,12 @@ func runQuery(cmd *cobra.Command, args []string) error {
 			path = filepath.Join(indexRoot, h.Path)
 		}
 		results = append(results, output.QueryResult{
-			Path:          path,
-			Score:         h.Score,
-			RelevantChunk: h.RelevantChunk,
-			ChunkText:     h.ChunkText,
-			TokenEstimate: h.TokenEstimate,
+			Path:            path,
+			Score:           h.Score,
+			RelevantChunk:   h.RelevantChunk,
+			ChunkText:       h.ChunkText,
+			TokenEstimate:   h.TokenEstimate,
+			CentralityScore: h.CentralityScore,
 		})
 	}
 
