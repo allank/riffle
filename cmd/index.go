@@ -120,6 +120,17 @@ func runIndex(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	// totalCh receives exactly one value: the total file count, sent by
+	// the walker once its metadata scan completes and before any
+	// embedding dispatch begins (see walker.Config.OnTotalKnown) — a
+	// buffered channel so the send never blocks even when --pretty isn't
+	// passed and nothing ever reads it.
+	totalCh := make(chan int, 1)
+	var chunksProcessed atomic.Int64
+	var currentFile atomic.Pointer[string]
+	emptyFile := ""
+	currentFile.Store(&emptyFile)
+
 	wCfg := walker.Config{
 		Root:        root,
 		Extensions:  cfg.Ext,
@@ -133,6 +144,12 @@ func runIndex(cmd *cobra.Command, args []string) error {
 			node, ok := existing.NodeByPath(relNotePath)
 			return ok && node.MerkleHash == fileHash
 		},
+		OnTotalKnown: func(total int) { totalCh <- total },
+		OnFileStart: func(relPath string) {
+			p := relPath
+			currentFile.Store(&p)
+		},
+		OnChunkEmbedded: func() { chunksProcessed.Add(1) },
 	}
 	w := walker.New(wCfg, emb)
 
@@ -176,11 +193,13 @@ func runIndex(cmd *cobra.Command, args []string) error {
 	}
 
 	if pretty {
-		total := w.Count(cmd.Context())
-		stopProgress := output.StartProgress(os.Stderr, root, cfg.Ext, total, start,
-			func() int { return int(changed.Load()) },
-			func() int { return int(skipped.Load()) },
-		)
+		total := <-totalCh
+		stopProgress := output.StartProgress(os.Stderr, root, cfg.Ext, total, start, output.ProgressGetters{
+			Changed:         func() int { return int(changed.Load()) },
+			Skipped:         func() int { return int(skipped.Load()) },
+			ChunksProcessed: func() int { return int(chunksProcessed.Load()) },
+			Current:         func() string { return *currentFile.Load() },
+		})
 		for r := range results {
 			processOne(r)
 		}
@@ -188,6 +207,11 @@ func runIndex(cmd *cobra.Command, args []string) error {
 		for e := range errs {
 			walkErr = e
 		}
+		// Clear the "currently encoding" line before the final render —
+		// every file has been processed by this point, so the last
+		// worker's path lingering on-screen would misleadingly read as
+		// still in progress.
+		currentFile.Store(&emptyFile)
 		stopProgress()
 		if walkErr != nil {
 			return walkErr

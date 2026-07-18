@@ -33,6 +33,25 @@ type Config struct {
 	// aren't fast-skipped by IsUnchanged, so editing one note doesn't
 	// force re-parsing every note in the same directory.
 	IsNoteUnchanged func(relNotePath string, fileHash [32]byte) bool
+	// OnTotalKnown is called exactly once per Walk call, synchronously,
+	// with the total number of extension-matching files found by the
+	// scan — 0 if the scan itself failed. It always fires before any
+	// embedding dispatch begins (and before Walk can return), so a
+	// caller blocking on it to learn the total can't deadlock, and
+	// doesn't need a second, separate filesystem walk to get an accurate
+	// progress-bar denominator (the scan already knows this count).
+	OnTotalKnown func(total int)
+	// OnFileStart is called, concurrently from worker goroutines, with a
+	// note's relative path just before it's parsed and embedded — never
+	// called for a note fast-skipped via IsNoteUnchanged, since nothing
+	// is actually being encoded for those. Callers are responsible for
+	// their own synchronization, the same contract IsNoteUnchanged
+	// already has.
+	OnFileStart func(relPath string)
+	// OnChunkEmbedded is called, concurrently, once per chunk
+	// successfully embedded — for callers tracking cumulative progress.
+	// Same concurrency contract as OnFileStart.
+	OnChunkEmbedded func()
 }
 
 // ChunkResult is one embedded chunk, ready for the caller to persist as a
@@ -201,6 +220,13 @@ func (w *Walker) Walk(ctx context.Context) (<-chan NoteResult, <-chan error) {
 		})
 
 		if err != nil {
+			// OnTotalKnown must fire exactly once per Walk call regardless
+			// of outcome — a caller blocking on it to learn the total
+			// (see cmd/index.go's totalCh) would otherwise deadlock if the
+			// scan phase itself fails before reaching the real count below.
+			if w.cfg.OnTotalKnown != nil {
+				w.cfg.OnTotalKnown(0)
+			}
 			errs <- err
 			return
 		}
@@ -237,6 +263,14 @@ func (w *Walker) Walk(ctx context.Context) (<-chan NoteResult, <-chan error) {
 
 		for rel := range dirs {
 			computeMerkle(rel)
+		}
+
+		if w.cfg.OnTotalKnown != nil {
+			var total int
+			for _, dInfo := range dirs {
+				total += len(dInfo.fileHashByName)
+			}
+			w.cfg.OnTotalKnown(total)
 		}
 
 		// 4. Concurrently parse, chunk, and embed notes in each directory
@@ -282,6 +316,9 @@ func (w *Walker) Walk(ctx context.Context) (<-chan NoteResult, <-chan error) {
 						return
 					}
 
+					if w.cfg.OnFileStart != nil {
+						w.cfg.OnFileStart(relNotePath)
+					}
 					result := w.parseAndEmbed(relNotePath, absNotePath, fileHash)
 					select {
 					case results <- result:
@@ -338,39 +375,11 @@ func (w *Walker) parseAndEmbed(relPath, absPath string, fileHash [32]byte) NoteR
 			WordCount: c.WordCount,
 			Vector:    vec,
 		})
+		if w.cfg.OnChunkEmbedded != nil {
+			w.cfg.OnChunkEmbedded()
+		}
 	}
 	return result
-}
-
-// Count returns the number of directories that will be walked, without
-// parsing or embedding. Used by the --pretty progress bar.
-func (w *Walker) Count(ctx context.Context) int {
-	var n int
-	filepath.WalkDir(w.cfg.Root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || !d.IsDir() {
-			return nil
-		}
-		rel, _ := filepath.Rel(w.cfg.Root, path)
-		if rel == "." {
-			return nil
-		}
-		name := d.Name()
-		if hardExcludes[name] || w.isExcluded(name) {
-			return filepath.SkipDir
-		}
-		depth := strings.Count(rel, string(os.PathSeparator)) + 1
-		if w.cfg.MaxDepth > 0 && depth > w.cfg.MaxDepth {
-			return filepath.SkipDir
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
-		}
-		n++
-		return nil
-	})
-	return n
 }
 
 func (w *Walker) isExcluded(name string) bool {
