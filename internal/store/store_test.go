@@ -89,6 +89,22 @@ func TestRoundtrip(t *testing.T) {
 	bmIdx.AddDocument(1, "Authentication service readme")
 	s.BM25 = bmIdx
 
+	s.AddEdge(store.Edge{
+		SourceID: 0,
+		TargetID: 1,
+		Type:     store.EdgeExplicit,
+		Weight:   1.0,
+		Context:  "See PKCE Flow for the recommended pattern.",
+	})
+	s.AddEdge(store.Edge{
+		SourceID: 1,
+		TargetID: 0,
+		Type:     store.EdgeSemantic,
+		Weight:   0.82,
+	})
+	s.Nodes[0].CentralityScore = 0.6
+	s.Nodes[1].CentralityScore = 0.1
+
 	require.NoError(t, s.Save(path))
 
 	loadedNoteIdx := vector.NewFlat(4)
@@ -134,6 +150,13 @@ func TestRoundtrip(t *testing.T) {
 	bmResults := loaded.BM25.Search("PKCE", 5)
 	require.Len(t, bmResults, 1)
 	assert.Equal(t, uint32(0), bmResults[0].NoteID)
+
+	require.Len(t, loaded.Edges, 2)
+	assert.Equal(t, store.Edge{SourceID: 0, TargetID: 1, Type: store.EdgeExplicit, Weight: 1.0, Context: "See PKCE Flow for the recommended pattern."}, loaded.Edges[0])
+	assert.Equal(t, store.Edge{SourceID: 1, TargetID: 0, Type: store.EdgeSemantic, Weight: 0.82}, loaded.Edges[1])
+
+	assert.InDelta(t, 0.6, loaded.Nodes[0].CentralityScore, 0.0001)
+	assert.InDelta(t, 0.1, loaded.Nodes[1].CentralityScore, 0.0001)
 }
 
 func TestOpenRejectsUnsupportedVersion(t *testing.T) {

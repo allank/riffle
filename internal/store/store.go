@@ -41,6 +41,12 @@ type Node struct {
 	// retrieval — see docs/riffle-architecture-v2.md's Content Hygiene
 	// Framework.
 	Hygiene HygieneFlags
+	// CentralityScore is this note's PageRank centrality, computed once
+	// per Reindex over the full graph adjacency (see
+	// internal/indexbuild.ComputePageRank). Not yet applied at query
+	// time — see ADR-0004 for how a future query-time boost should
+	// combine it with the RRF score (additive, never multiplicative).
+	CentralityScore float32
 }
 
 // HygieneFlags are per-note, informational vault-quality signals.
@@ -122,6 +128,35 @@ type WikiLink struct {
 	Context string
 }
 
+// EdgeType identifies how a graph Edge was derived.
+type EdgeType uint8
+
+const (
+	// EdgeExplicit edges come from a resolved wikilink — weight 1.0,
+	// Context is the link's surrounding sentence.
+	EdgeExplicit EdgeType = iota
+	// EdgeSemantic edges come from a k-NN query against the note-level
+	// vector index (see ADR-0003) — weight is the cosine similarity,
+	// Context is empty (no textual context to carry).
+	EdgeSemantic
+	// EdgeTag edges come from a shared frontmatter tag, IDF-weighted so
+	// rare tags approach weight 1.0 and common tags are penalized toward
+	// 0 — Context is the shared tag that produced the edge.
+	EdgeTag
+)
+
+// Edge is one directed graph edge between two notes, discovered at index
+// time — see docs/riffle-architecture-v2.md's graph construction step.
+// SourceID/TargetID are indexes into Nodes, like Chunk.NoteID /
+// WikiLink.NoteID.
+type Edge struct {
+	SourceID uint32
+	TargetID uint32
+	Type     EdgeType
+	Weight   float32
+	Context  string
+}
+
 type Store struct {
 	Header  Header
 	ExtList []string
@@ -134,6 +169,9 @@ type Store struct {
 	// WikiLink.NoteID is an index into Nodes).
 	Chunks    []Chunk
 	WikiLinks []WikiLink
+	// Edges holds the graph layer's directed edges (explicit, semantic,
+	// tag) — see internal/indexbuild's graph construction.
+	Edges []Edge
 	// Vector holds one embedding per note (title + first paragraph + tag
 	// list) — used for aggregation and, in Phase 2, as the seed for
 	// semantic k-NN graph edges. ChunkVector holds one embedding per
@@ -178,6 +216,10 @@ func (s *Store) AddChunk(c Chunk) int {
 
 func (s *Store) AddWikiLink(l WikiLink) {
 	s.WikiLinks = append(s.WikiLinks, l)
+}
+
+func (s *Store) AddEdge(e Edge) {
+	s.Edges = append(s.Edges, e)
 }
 
 // ChunksForNote returns every chunk belonging to the note at nodeIdx, in
@@ -273,12 +315,13 @@ func (s *Store) writeTo(w io.Writer) error {
 	for _, n := range s.Nodes {
 		ph := sha256.Sum256([]byte(n.RelPath))
 		entry := NodeEntry{
-			PathHash:    ph,
-			MerkleHash:  n.MerkleHash,
-			VectorID:    n.VectorID,
-			MTime:       n.MTime,
-			PathOffset:  uint32(len(n.RelPath)),
-			HygieneBits: packHygiene(n.HasFrontmatter, n.Hygiene),
+			PathHash:        ph,
+			MerkleHash:      n.MerkleHash,
+			VectorID:        n.VectorID,
+			MTime:           n.MTime,
+			PathOffset:      uint32(len(n.RelPath)),
+			HygieneBits:     packHygiene(n.HasFrontmatter, n.Hygiene),
+			CentralityScore: n.CentralityScore,
 		}
 		if err := binary.Write(w, binary.LittleEndian, entry); err != nil {
 			return fmt.Errorf("write node: %w", err)
@@ -299,6 +342,9 @@ func (s *Store) writeTo(w io.Writer) error {
 		return err
 	}
 	if err := writeWikiLinks(w, s.WikiLinks); err != nil {
+		return err
+	}
+	if err := writeEdges(w, s.Edges); err != nil {
 		return err
 	}
 	if s.Vector != nil {
@@ -378,6 +424,58 @@ func readChunks(r io.Reader) ([]Chunk, error) {
 		}
 	}
 	return chunks, nil
+}
+
+func writeEdges(w io.Writer, edges []Edge) error {
+	if err := binary.Write(w, binary.LittleEndian, uint32(len(edges))); err != nil {
+		return err
+	}
+	for _, e := range edges {
+		fixed := struct {
+			SourceID uint32
+			TargetID uint32
+			Type     uint8
+			Weight   float32
+		}{e.SourceID, e.TargetID, uint8(e.Type), e.Weight}
+		if err := binary.Write(w, binary.LittleEndian, fixed); err != nil {
+			return fmt.Errorf("write edge: %w", err)
+		}
+		if err := writeString(w, e.Context); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func readEdges(r io.Reader) ([]Edge, error) {
+	var n uint32
+	if err := binary.Read(r, binary.LittleEndian, &n); err != nil {
+		return nil, err
+	}
+	edges := make([]Edge, n)
+	for i := range edges {
+		var fixed struct {
+			SourceID uint32
+			TargetID uint32
+			Type     uint8
+			Weight   float32
+		}
+		if err := binary.Read(r, binary.LittleEndian, &fixed); err != nil {
+			return nil, fmt.Errorf("read edge %d: %w", i, err)
+		}
+		context, err := readString(r)
+		if err != nil {
+			return nil, err
+		}
+		edges[i] = Edge{
+			SourceID: fixed.SourceID,
+			TargetID: fixed.TargetID,
+			Type:     EdgeType(fixed.Type),
+			Weight:   fixed.Weight,
+			Context:  context,
+		}
+	}
+	return edges, nil
 }
 
 func writeWikiLinks(w io.Writer, links []WikiLink) error {
@@ -510,13 +608,14 @@ func readFrom(r io.Reader, noteIdx, chunkIdx vector.Index) (*Store, error) {
 		}
 		hasFrontmatter, hygiene := unpackHygiene(entry.HygieneBits)
 		s.Nodes[i] = Node{
-			RelPath:        string(pathBytes),
-			MerkleHash:     entry.MerkleHash,
-			VectorID:       entry.VectorID,
-			MTime:          entry.MTime,
-			Tags:           tags,
-			HasFrontmatter: hasFrontmatter,
-			Hygiene:        hygiene,
+			RelPath:         string(pathBytes),
+			MerkleHash:      entry.MerkleHash,
+			VectorID:        entry.VectorID,
+			MTime:           entry.MTime,
+			Tags:            tags,
+			HasFrontmatter:  hasFrontmatter,
+			Hygiene:         hygiene,
+			CentralityScore: entry.CentralityScore,
 		}
 		s.pathMap[s.Nodes[i].RelPath] = i
 	}
@@ -530,6 +629,11 @@ func readFrom(r io.Reader, noteIdx, chunkIdx vector.Index) (*Store, error) {
 		return nil, fmt.Errorf("read wikilinks: %w", err)
 	}
 	s.WikiLinks = links
+	edges, err := readEdges(r)
+	if err != nil {
+		return nil, fmt.Errorf("read edges: %w", err)
+	}
+	s.Edges = edges
 	if noteIdx != nil {
 		if err := noteIdx.Load(r); err != nil {
 			return nil, fmt.Errorf("load note vector index: %w", err)

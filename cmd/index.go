@@ -152,6 +152,11 @@ func runIndex(cmd *cobra.Command, args []string) error {
 
 	// Atomic counters so the progress ticker goroutine can read them safely.
 	var changed, skipped atomic.Int64
+	// processOne is only ever invoked from the single results-channel
+	// consumer loop below (the walker's own goroutines only write to that
+	// channel), so appending to newStore/idx/dirtyNoteIDs here needs no
+	// additional synchronization.
+	var dirtyNoteIDs []uint32
 
 	processOne := func(r walker.NoteResult) {
 		if r.Unchanged {
@@ -161,7 +166,7 @@ func runIndex(cmd *cobra.Command, args []string) error {
 			skipped.Add(1)
 			return
 		}
-		indexbuild.AddNote(newStore, idx, r)
+		dirtyNoteIDs = append(dirtyNoteIDs, indexbuild.AddNote(newStore, idx, r))
 		changed.Add(1)
 	}
 
@@ -194,6 +199,10 @@ func runIndex(cmd *cobra.Command, args []string) error {
 	writer := murlicobra.NewWriter(cmd)
 
 	indexbuild.ComputeCrossNoteHygiene(newStore)
+	if err := indexbuild.BuildGraph(newStore, existing, dirtyNoteIDs); err != nil {
+		return fmt.Errorf("build graph: %w", err)
+	}
+	indexbuild.ComputePageRank(newStore)
 
 	if err := newStore.Save(indexPath); err != nil {
 		return fmt.Errorf("save index: %w", err)

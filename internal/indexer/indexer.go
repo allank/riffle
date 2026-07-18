@@ -156,12 +156,13 @@ func (m *Manager) Reindex(ctx context.Context, full bool) error {
 
 	results, errs := w.Walk(ctx)
 
+	var dirtyNoteIDs []uint32
 	for r := range results {
 		if r.Unchanged {
 			indexbuild.CarryOverNote(existing, r.RelPath, newStore, idx)
 			continue
 		}
-		indexbuild.AddNote(newStore, idx, r)
+		dirtyNoteIDs = append(dirtyNoteIDs, indexbuild.AddNote(newStore, idx, r))
 	}
 
 	for e := range errs {
@@ -169,6 +170,10 @@ func (m *Manager) Reindex(ctx context.Context, full bool) error {
 	}
 
 	indexbuild.ComputeCrossNoteHygiene(newStore)
+	if err := indexbuild.BuildGraph(newStore, existing, dirtyNoteIDs); err != nil {
+		return fmt.Errorf("build graph: %w", err)
+	}
+	indexbuild.ComputePageRank(newStore)
 
 	if err := newStore.Save(m.indexPath); err != nil {
 		return fmt.Errorf("save index: %w", err)

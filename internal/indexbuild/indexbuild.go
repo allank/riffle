@@ -45,8 +45,11 @@ type Indexes struct {
 // note's local hygiene flags (untagged, no-frontmatter, short, stub) are
 // computed here since they depend only on this note's own content;
 // isolated/broken-link depend on other notes too and are set later by
-// ComputeCrossNoteHygiene.
-func AddNote(newStore *store.Store, idx Indexes, r walker.NoteResult) {
+// ComputeCrossNoteHygiene. Returns the note's freshly assigned ID (its
+// index into newStore.Nodes), so callers tracking dirty notes for graph
+// construction (see BuildGraph) don't need to re-derive it from
+// len(newStore.Nodes)-1 themselves.
+func AddNote(newStore *store.Store, idx Indexes, r walker.NoteResult) uint32 {
 	var noteVID uint32
 	if r.NoteVector != nil {
 		noteVID = uint32(idx.Note.Len())
@@ -87,6 +90,7 @@ func AddNote(newStore *store.Store, idx Indexes, r walker.NoteResult) {
 	if idx.BM25 != nil {
 		idx.BM25.AddDocument(noteID, r.BodyText)
 	}
+	return noteID
 }
 
 // CarryOverNote copies an unchanged note's record, chunks, wikilinks,
@@ -169,25 +173,24 @@ func localHygiene(tags []string, hasFrontmatter bool, wordCount, outboundLinks i
 // no re-parsing or re-embedding), so it doesn't threaten the incremental
 // cost guarantee that governs the expensive part of reindexing.
 //
-// Wikilink targets are resolved by filename (Obsidian's convention: a
-// bare [[Note Title]] matches a note whose filename, without extension,
-// is "Note Title") rather than by a separately-tracked note title —
-// deliberately approximate for Phase 1: a link with a `#heading` anchor
-// or a display-path prefix that doesn't exactly match a filename will be
+// Wikilink targets are resolved via BuildNoteKeyIndex (filename, per
+// Obsidian's convention: a bare [[Note Title]] matches a note whose
+// filename, without extension, is "Note Title") — the same resolution
+// BuildExplicitEdges uses for graph construction, so the two signals
+// can't silently diverge on what counts as resolvable. Deliberately
+// approximate for Phase 1: a link with a `#heading` anchor or a
+// display-path prefix that doesn't exactly match a filename will be
 // flagged broken even if a human reader would resolve it correctly. A
 // second approximation from the same root cause: two notes sharing a
 // filename in different directories (e.g. projects/readme.md and
 // docs/readme.md) resolve to the same key, so a link to one can't be
 // distinguished from a link to the other — inbound counts and broken-
-// link detection both collapse across the collision. Hygiene is
+// link detection both collapse across the collision, and BuildNoteKeyIndex
+// resolves the collision to whichever note it saw last. Hygiene is
 // informational, not authoritative, so both trade-offs are accepted
-// rather than building real link resolution (which needs Phase 2's
-// actual graph layer) here.
+// rather than building real link resolution here.
 func ComputeCrossNoteHygiene(s *store.Store) {
-	resolvable := make(map[string]bool, len(s.Nodes))
-	for _, n := range s.Nodes {
-		resolvable[noteKey(n.RelPath)] = true
-	}
+	resolvable := BuildNoteKeyIndex(s)
 
 	inboundCount := make(map[string]int)
 	outboundByNote := make(map[uint32]int, len(s.Nodes))
@@ -195,7 +198,7 @@ func ComputeCrossNoteHygiene(s *store.Store) {
 	for _, l := range s.WikiLinks {
 		outboundByNote[l.NoteID]++
 		key := strings.ToLower(strings.TrimSpace(l.Target))
-		if resolvable[key] {
+		if _, ok := resolvable[key]; ok {
 			inboundCount[key]++
 		} else {
 			brokenByNote[l.NoteID] = true
