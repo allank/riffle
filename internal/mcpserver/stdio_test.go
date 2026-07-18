@@ -8,8 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/allank/riffle/internal/indexbuild"
 	"github.com/allank/riffle/internal/indexer"
 	"github.com/allank/riffle/internal/mcpserver"
+	"github.com/allank/riffle/internal/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -22,6 +24,11 @@ func TestStdioServer(t *testing.T) {
 		status: indexer.Status{
 			Notes: 12,
 		},
+		subgraph: indexbuild.SubgraphResult{
+			Seed:  "notes/hub.md",
+			Nodes: []indexbuild.SubgraphNode{{Path: "notes/hub.md", Hop: 0}, {Path: "notes/leaf.md", Hop: 1}},
+			Edges: []indexbuild.SubgraphEdge{{Source: "notes/hub.md", Target: "notes/leaf.md", Type: store.EdgeExplicit, Weight: 1.0}},
+		},
 	}
 
 	srv := mcpserver.NewStdio("/vault", fi, func() string { return "events" })
@@ -32,7 +39,8 @@ func TestStdioServer(t *testing.T) {
 {"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}
 {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"riffle_query","arguments":{"q":"OAuth token","top":5}}}
 {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"riffle_status","arguments":{}}}
-{"jsonrpc":"2.0","id":5,"method":"unknown_method","params":{}}
+{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"riffle_graph","arguments":{"seed":"notes/hub.md"}}}
+{"jsonrpc":"2.0","id":6,"method":"unknown_method","params":{}}
 `
 
 	inBuf := strings.NewReader(input)
@@ -63,7 +71,7 @@ func TestStdioServer(t *testing.T) {
 	assert.Equal(t, float64(2), resp3["id"])
 	toolsResult := resp3["result"].(map[string]any)
 	tools := toolsResult["tools"].([]any)
-	assert.Len(t, tools, 2)
+	assert.Len(t, tools, 3)
 
 	// Response 4: riffle_query
 	var resp4 map[string]any
@@ -91,11 +99,23 @@ func TestStdioServer(t *testing.T) {
 	assert.Equal(t, float64(12), st["notes"])
 	assert.Equal(t, "events", st["mode"])
 
-	// Response 6: unknown_method
+	// Response 6: riffle_graph
 	var resp6 map[string]any
 	require.NoError(t, dec.Decode(&resp6))
 	assert.Equal(t, float64(5), resp6["id"])
-	assert.NotNil(t, resp6["error"])
-	rpcErr := resp6["error"].(map[string]any)
+	graphResult := resp6["result"].(map[string]any)
+	graphContent := graphResult["content"].([]any)
+	item = graphContent[0].(map[string]any)
+	var sg map[string]any
+	require.NoError(t, json.Unmarshal([]byte(item["text"].(string)), &sg))
+	assert.Equal(t, "notes/hub.md", sg["seed"])
+	assert.Len(t, sg["nodes"].([]any), 2)
+
+	// Response 7: unknown_method
+	var resp7 map[string]any
+	require.NoError(t, dec.Decode(&resp7))
+	assert.Equal(t, float64(6), resp7["id"])
+	assert.NotNil(t, resp7["error"])
+	rpcErr := resp7["error"].(map[string]any)
 	assert.Equal(t, float64(-32601), rpcErr["code"])
 }

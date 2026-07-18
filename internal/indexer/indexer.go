@@ -247,6 +247,22 @@ func (m *Manager) Query(ctx context.Context, q string, top int, threshold float6
 	return results, nil
 }
 
+// Graph returns the note at seedPath plus its neighbors out to depth
+// hops, filtered to edgeTypes — see indexbuild.Subgraph, which this
+// simply calls under the read lock. Shared by the `riffle graph` CLI
+// command and the riffle_graph MCP tool, no independent traversal logic
+// in either.
+func (m *Manager) Graph(seedPath string, depth int, edgeTypes []string) (indexbuild.SubgraphResult, error) {
+	m.mu.RLock()
+	s := m.current
+	m.mu.RUnlock()
+
+	if s == nil {
+		return indexbuild.SubgraphResult{}, fmt.Errorf("no index loaded")
+	}
+	return indexbuild.Subgraph(s, seedPath, depth, edgeTypes)
+}
+
 // Status returns a snapshot of the current index statistics. Safe to call concurrently.
 func (m *Manager) Status() Status {
 	m.mu.RLock()

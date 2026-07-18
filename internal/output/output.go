@@ -227,6 +227,61 @@ func WritePrettyGraph(w io.Writer, sg indexbuild.SubgraphResult) {
 	}
 }
 
+// GraphNodeJSON is one note in a subgraph's JSON output.
+type GraphNodeJSON struct {
+	Path string `json:"path"`
+	Hop  int    `json:"hop"`
+}
+
+// GraphEdgeJSON is one edge in a subgraph's JSON output.
+type GraphEdgeJSON struct {
+	Source  string  `json:"source"`
+	Target  string  `json:"target"`
+	Type    string  `json:"type"`
+	Weight  float32 `json:"weight"`
+	Context string  `json:"context,omitempty"`
+}
+
+// GraphResultJSON is the full JSON payload for a subgraph, shared by the
+// `riffle graph` CLI command and the riffle_graph MCP tool so a future
+// change to this shape doesn't need to land in two places.
+type GraphResultJSON struct {
+	Seed      string          `json:"seed"`
+	Depth     int             `json:"depth"`
+	EdgeTypes []string        `json:"edge_types,omitempty"`
+	Nodes     []GraphNodeJSON `json:"nodes"`
+	Edges     []GraphEdgeJSON `json:"edges"`
+}
+
+// GraphPayload converts a SubgraphResult into the JSON-tagged shape both
+// riffle graph and riffle_graph document as their output — built as its
+// own tagged type (not the bare indexbuild.SubgraphNode/SubgraphEdge
+// structs) so field casing is correct regardless of whether those
+// internal types carry json tags.
+func GraphPayload(sg indexbuild.SubgraphResult, depth int, edgeTypes []string) GraphResultJSON {
+	nodes := make([]GraphNodeJSON, 0, len(sg.Nodes))
+	for _, n := range sg.Nodes {
+		nodes = append(nodes, GraphNodeJSON{Path: n.Path, Hop: n.Hop})
+	}
+	edges := make([]GraphEdgeJSON, 0, len(sg.Edges))
+	for _, e := range sg.Edges {
+		edges = append(edges, GraphEdgeJSON{
+			Source:  e.Source,
+			Target:  e.Target,
+			Type:    e.Type.String(),
+			Weight:  e.Weight,
+			Context: e.Context,
+		})
+	}
+	return GraphResultJSON{
+		Seed:      sg.Seed,
+		Depth:     depth,
+		EdgeTypes: edgeTypes,
+		Nodes:     nodes,
+		Edges:     edges,
+	}
+}
+
 // WritePrettyStatus renders human-readable index stats, including a
 // vault-level hygiene summary (count and percentage per flag) — purely
 // informational, never a warning that something needs fixing.

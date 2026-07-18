@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+
+	"github.com/allank/riffle/internal/output"
 )
 
 // StdioServer implements standard I/O (stdin/stdout) MCP server support.
@@ -128,6 +130,19 @@ func (s *StdioServer) handleToolsList() any {
 					"properties": map[string]any{},
 				},
 			},
+			map[string]any{
+				"name":        "riffle_graph",
+				"description": "Return a note's subgraph — its neighbors out to a given depth, annotated with edge type and weight — for structured multi-hop reasoning about vault structure.",
+				"inputSchema": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"seed":       map[string]any{"type": "string", "description": "Path to the seed note, relative to the vault root"},
+						"depth":      map[string]any{"type": "integer", "default": 2, "description": "Number of hops to traverse from the seed note"},
+						"edge_types": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Edge type filter: explicit, semantic, tag (default: all)"},
+					},
+					"required": []string{"seed"},
+				},
+			},
 		},
 	}
 }
@@ -142,6 +157,8 @@ func (s *StdioServer) handleToolsCall(ctx context.Context, params json.RawMessag
 		return s.callQuery(ctx, p.Arguments)
 	case "riffle_status":
 		return s.callStatus()
+	case "riffle_graph":
+		return s.callGraph(p.Arguments)
 	default:
 		return nil, &jsonRPCError{Code: -32602, Message: fmt.Sprintf("unknown tool: %s", p.Name)}
 	}
@@ -165,6 +182,33 @@ func (s *StdioServer) callQuery(ctx context.Context, rawArgs json.RawMessage) (a
 	}
 
 	text, _ := json.Marshal(results)
+	return map[string]any{
+		"content": []any{map[string]any{"type": "text", "text": string(text)}},
+	}, nil
+}
+
+func (s *StdioServer) callGraph(rawArgs json.RawMessage) (any, *jsonRPCError) {
+	var args graphArgs
+	if err := json.Unmarshal(rawArgs, &args); err != nil {
+		return nil, &jsonRPCError{Code: -32602, Message: "invalid arguments"}
+	}
+	if args.Seed == "" {
+		return nil, &jsonRPCError{Code: -32602, Message: "seed is required"}
+	}
+	depth := 2
+	if args.Depth != nil {
+		depth = *args.Depth
+	}
+	if depth < 0 {
+		return nil, &jsonRPCError{Code: -32602, Message: fmt.Sprintf("depth must be >= 0, got %d", depth)}
+	}
+
+	sg, err := s.idx.Graph(args.Seed, depth, args.EdgeTypes)
+	if err != nil {
+		return nil, &jsonRPCError{Code: -32603, Message: err.Error()}
+	}
+
+	text, _ := json.Marshal(output.GraphPayload(sg, depth, args.EdgeTypes))
 	return map[string]any{
 		"content": []any{map[string]any{"type": "text", "text": string(text)}},
 	}, nil

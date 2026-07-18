@@ -7,7 +7,9 @@ import (
 	"net"
 	"net/http"
 
+	"github.com/allank/riffle/internal/indexbuild"
 	"github.com/allank/riffle/internal/indexer"
+	"github.com/allank/riffle/internal/output"
 )
 
 // Indexer is the interface the MCP server uses to serve queries.
@@ -15,6 +17,9 @@ import (
 type Indexer interface {
 	Query(ctx context.Context, q string, top int, threshold float64) ([]indexer.QueryResult, error)
 	Status() indexer.Status
+	// Graph returns the note at seedPath plus its neighbors out to depth
+	// hops, filtered to edgeTypes — see indexbuild.Subgraph.
+	Graph(seedPath string, depth int, edgeTypes []string) (indexbuild.SubgraphResult, error)
 }
 
 // Server implements the MCP Streamable HTTP transport on a single TCP listener.
@@ -167,6 +172,19 @@ func (s *Server) handleToolsList() any {
 					"properties": map[string]any{},
 				},
 			},
+			map[string]any{
+				"name":        "riffle_graph",
+				"description": "Return a note's subgraph — its neighbors out to a given depth, annotated with edge type and weight — for structured multi-hop reasoning about vault structure.",
+				"inputSchema": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"seed":       map[string]any{"type": "string", "description": "Path to the seed note, relative to the vault root"},
+						"depth":      map[string]any{"type": "integer", "default": 2, "description": "Number of hops to traverse from the seed note"},
+						"edge_types": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Edge type filter: explicit, semantic, tag (default: all)"},
+					},
+					"required": []string{"seed"},
+				},
+			},
 		},
 	}
 }
@@ -182,6 +200,17 @@ type queryArgs struct {
 	Threshold float64 `json:"threshold"`
 }
 
+// graphArgs mirrors riffle graph's CLI parameters (seed path, depth,
+// edge-type filter) — see cmd/graph.go. Depth is a pointer so an
+// explicit 0 ("just the seed, no neighbors") is distinguishable from
+// "not provided" (defaults to 2), the same distinction the CLI's cobra
+// flag default already makes for free.
+type graphArgs struct {
+	Seed      string   `json:"seed"`
+	Depth     *int     `json:"depth"`
+	EdgeTypes []string `json:"edge_types"`
+}
+
 func (s *Server) handleToolsCall(ctx context.Context, params json.RawMessage) (any, *jsonRPCError) {
 	var p toolCallParams
 	if err := json.Unmarshal(params, &p); err != nil {
@@ -192,6 +221,8 @@ func (s *Server) handleToolsCall(ctx context.Context, params json.RawMessage) (a
 		return s.callQuery(ctx, p.Arguments)
 	case "riffle_status":
 		return s.callStatus()
+	case "riffle_graph":
+		return s.callGraph(p.Arguments)
 	default:
 		return nil, &jsonRPCError{Code: -32602, Message: fmt.Sprintf("unknown tool: %s", p.Name)}
 	}
@@ -215,6 +246,33 @@ func (s *Server) callQuery(ctx context.Context, rawArgs json.RawMessage) (any, *
 	}
 
 	text, _ := json.Marshal(results)
+	return map[string]any{
+		"content": []any{map[string]any{"type": "text", "text": string(text)}},
+	}, nil
+}
+
+func (s *Server) callGraph(rawArgs json.RawMessage) (any, *jsonRPCError) {
+	var args graphArgs
+	if err := json.Unmarshal(rawArgs, &args); err != nil {
+		return nil, &jsonRPCError{Code: -32602, Message: "invalid arguments"}
+	}
+	if args.Seed == "" {
+		return nil, &jsonRPCError{Code: -32602, Message: "seed is required"}
+	}
+	depth := 2
+	if args.Depth != nil {
+		depth = *args.Depth
+	}
+	if depth < 0 {
+		return nil, &jsonRPCError{Code: -32602, Message: fmt.Sprintf("depth must be >= 0, got %d", depth)}
+	}
+
+	sg, err := s.idx.Graph(args.Seed, depth, args.EdgeTypes)
+	if err != nil {
+		return nil, &jsonRPCError{Code: -32603, Message: err.Error()}
+	}
+
+	text, _ := json.Marshal(output.GraphPayload(sg, depth, args.EdgeTypes))
 	return map[string]any{
 		"content": []any{map[string]any{"type": "text", "text": string(text)}},
 	}, nil

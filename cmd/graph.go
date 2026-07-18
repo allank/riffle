@@ -131,61 +131,7 @@ func runGraph(cmd *cobra.Command, args []string) error {
 			output.WriteGraphLLM(os.Stdout, sg)
 		}
 	} else {
-		writer.WriteSuccess("", graphPayload(sg, depth, edgeTypes))
+		writer.WriteSuccess("", output.GraphPayload(sg, depth, edgeTypes))
 	}
 	return nil
-}
-
-// graphNodeJSON is one note in a subgraph's JSON output.
-type graphNodeJSON struct {
-	Path string `json:"path"`
-	Hop  int    `json:"hop"`
-}
-
-// graphEdgeJSON is one edge in a subgraph's JSON output.
-type graphEdgeJSON struct {
-	Source  string  `json:"source"`
-	Target  string  `json:"target"`
-	Type    string  `json:"type"`
-	Weight  float32 `json:"weight"`
-	Context string  `json:"context,omitempty"`
-}
-
-// graphResultJSON is the full JSON payload documented in this command's
-// Returns.Shape.
-type graphResultJSON struct {
-	Seed      string          `json:"seed"`
-	Depth     int             `json:"depth"`
-	EdgeTypes []string        `json:"edge_types,omitempty"`
-	Nodes     []graphNodeJSON `json:"nodes"`
-	Edges     []graphEdgeJSON `json:"edges"`
-}
-
-// graphPayload converts a SubgraphResult into the JSON-tagged shape
-// documented in this command's Returns.Shape — built as its own tagged
-// type (not the bare indexbuild.SubgraphNode/SubgraphEdge structs)
-// so field casing is correct regardless of whether those internal types
-// carry json tags.
-func graphPayload(sg indexbuild.SubgraphResult, depth int, edgeTypes []string) graphResultJSON {
-	nodes := make([]graphNodeJSON, 0, len(sg.Nodes))
-	for _, n := range sg.Nodes {
-		nodes = append(nodes, graphNodeJSON{Path: n.Path, Hop: n.Hop})
-	}
-	edges := make([]graphEdgeJSON, 0, len(sg.Edges))
-	for _, e := range sg.Edges {
-		edges = append(edges, graphEdgeJSON{
-			Source:  e.Source,
-			Target:  e.Target,
-			Type:    e.Type.String(),
-			Weight:  e.Weight,
-			Context: e.Context,
-		})
-	}
-	return graphResultJSON{
-		Seed:      sg.Seed,
-		Depth:     depth,
-		EdgeTypes: edgeTypes,
-		Nodes:     nodes,
-		Edges:     edges,
-	}
 }
