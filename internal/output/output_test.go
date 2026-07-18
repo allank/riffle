@@ -7,6 +7,7 @@ import (
 
 	"github.com/allank/riffle/internal/indexbuild"
 	"github.com/allank/riffle/internal/output"
+	"github.com/allank/riffle/internal/store"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -59,6 +60,40 @@ func TestPrettyQueryShowsChunkSnippet(t *testing.T) {
 	assert.Contains(t, out, "security/oauth2/notes.md")
 	assert.Contains(t, out, "Token Rotation")
 	assert.Contains(t, out, "Every refresh issues a new access token.")
+}
+
+func testSubgraph() indexbuild.SubgraphResult {
+	return indexbuild.SubgraphResult{
+		Seed: "notes/hub.md",
+		Nodes: []indexbuild.SubgraphNode{
+			{Path: "notes/hub.md", Hop: 0},
+			{Path: "notes/leaf.md", Hop: 1},
+		},
+		Edges: []indexbuild.SubgraphEdge{
+			{Source: "notes/hub.md", Target: "notes/leaf.md", Type: store.EdgeExplicit, Weight: 1.0, Context: "See leaf for detail."},
+		},
+	}
+}
+
+func TestGraphLLMShowsSeedAndCounts(t *testing.T) {
+	var buf bytes.Buffer
+	output.WriteGraphLLM(&buf, testSubgraph())
+	out := buf.String()
+	assert.Contains(t, out, "seed=notes/hub.md")
+	assert.Contains(t, out, "nodes=2")
+	assert.Contains(t, out, "edges=1")
+}
+
+func TestPrettyGraphShowsHopsAndEdges(t *testing.T) {
+	var buf bytes.Buffer
+	output.WritePrettyGraph(&buf, testSubgraph())
+	out := buf.String()
+	assert.Contains(t, out, "notes/hub.md")
+	assert.Contains(t, out, "notes/leaf.md")
+	assert.Contains(t, out, "Hop 0")
+	assert.Contains(t, out, "Hop 1")
+	assert.Contains(t, out, "explicit")
+	assert.Contains(t, out, "1.00")
 }
 
 func testStatusInfo() output.StatusInfo {

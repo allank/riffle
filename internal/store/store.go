@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/allank/riffle/internal/bm25"
@@ -144,6 +145,40 @@ const (
 	// 0 — Context is the shared tag that produced the edge.
 	EdgeTag
 )
+
+// String returns t's lowercase name ("explicit", "semantic", "tag"), the
+// same spelling ParseEdgeType accepts back — used for CLI/MCP edge-type
+// filters and for annotating traversal output (see
+// internal/indexbuild.Subgraph).
+func (t EdgeType) String() string {
+	switch t {
+	case EdgeExplicit:
+		return "explicit"
+	case EdgeSemantic:
+		return "semantic"
+	case EdgeTag:
+		return "tag"
+	default:
+		return "unknown"
+	}
+}
+
+// ParseEdgeType parses a case-insensitive edge-type name back into its
+// EdgeType constant, the inverse of String. Used by callers that filter
+// graph traversal to a subset of edge types (e.g. the `riffle graph
+// --edge-types` flag).
+func ParseEdgeType(s string) (EdgeType, bool) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "explicit":
+		return EdgeExplicit, true
+	case "semantic":
+		return EdgeSemantic, true
+	case "tag":
+		return EdgeTag, true
+	default:
+		return 0, false
+	}
+}
 
 // Edge is one directed graph edge between two notes, discovered at index
 // time — see docs/riffle-architecture-v2.md's graph construction step.

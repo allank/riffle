@@ -154,6 +154,50 @@ func truncateSnippet(s string, maxLen int) string {
 	return s[:maxLen] + "…"
 }
 
+// WriteGraphLLM writes the LLM-mode graph completion line — a compact
+// summary, matching WriteIndexLLM/WriteStatusLLM's terse one-line style
+// for TTY use without --pretty.
+func WriteGraphLLM(w io.Writer, sg indexbuild.SubgraphResult) {
+	fmt.Fprintf(w, "graph seed=%s nodes=%d edges=%d\n", sg.Seed, len(sg.Nodes), len(sg.Edges))
+}
+
+// WritePrettyGraph renders a human-readable, hop-grouped node list plus
+// an edge list annotated with type and weight.
+func WritePrettyGraph(w io.Writer, sg indexbuild.SubgraphResult) {
+	fmt.Fprintf(w, "\n Seed: %s\n\n", pathStyle.Render(sg.Seed))
+
+	byHop := make(map[int][]string)
+	maxHop := 0
+	for _, n := range sg.Nodes {
+		byHop[n.Hop] = append(byHop[n.Hop], n.Path)
+		if n.Hop > maxHop {
+			maxHop = n.Hop
+		}
+	}
+	for hop := 0; hop <= maxHop; hop++ {
+		paths, ok := byHop[hop]
+		if !ok {
+			continue
+		}
+		fmt.Fprintf(w, " %s\n", headerStyle.Render(fmt.Sprintf("Hop %d", hop)))
+		for _, p := range paths {
+			fmt.Fprintf(w, "   %s\n", pathStyle.Render(p))
+		}
+		fmt.Fprintln(w)
+	}
+
+	if len(sg.Edges) > 0 {
+		fmt.Fprintf(w, " %s\n", headerStyle.Render("Edges"))
+		for _, e := range sg.Edges {
+			fmt.Fprintf(w, "   %s  %s -> %s  %s\n",
+				scoreStyle.Render(fmt.Sprintf("%.2f", e.Weight)),
+				e.Source, e.Target,
+				snippetStyle.Render("["+e.Type.String()+"]"))
+		}
+		fmt.Fprintln(w)
+	}
+}
+
 // WritePrettyStatus renders human-readable index stats, including a
 // vault-level hygiene summary (count and percentage per flag) — purely
 // informational, never a warning that something needs fixing.
