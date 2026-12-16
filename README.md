@@ -115,7 +115,7 @@ With `--pretty`, the progress bar tracks files (not directories), and shows the 
 | `--full` | false | Force full re-index, ignore existing hashes |
 | `--depth <n>` | unlimited | Maximum directory depth to index |
 | `--ext <list>` | `.md` | Comma-separated file extensions (e.g. `.md,.txt`) |
-| `--exclude <list>` | none | Comma-separated directory names to exclude from the walk entirely |
+| `--exclude <list>` | none | Comma-separated directory names or vault-relative paths (globs allowed, e.g. `work/monorepo`, `work/*/vendor`) to exclude from the walk entirely |
 | `--concurrency <n>` | NumCPU | Goroutine count for parallel embedding |
 | `--pretty` | false | Show progress bar |
 
@@ -166,7 +166,7 @@ If the event subscription is lost, the daemon logs a warning and falls back to p
 | Flag | Default | Description |
 |---|---|---|
 | `--listen <addr:port>` | `127.0.0.1:7424` | MCP server bind address |
-| `--exclude <list>` | none | Comma-separated directory names to exclude from watching and indexing |
+| `--exclude <list>` | none | Comma-separated directory names or vault-relative paths (globs allowed) to exclude from watching and indexing |
 | `--stdio` | false | Serve MCP over stdin/stdout instead of HTTP |
 
 **MCP tool schemas:**

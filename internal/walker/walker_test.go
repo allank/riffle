@@ -198,3 +198,97 @@ func TestWalkerOnChunkEmbeddedCountsChunks(t *testing.T) {
 
 	assert.EqualValues(t, 2, chunksEmbedded.Load())
 }
+
+// TestWalkerIndexesRootLevelNotes guards review C1: notes sitting directly
+// in the vault root (home pages, MOCs, inbox notes) must be indexed, not
+// only notes inside subdirectories.
+func TestWalkerIndexesRootLevelNotes(t *testing.T) {
+	root := makeTree(t)
+	require.NoError(t, os.WriteFile(filepath.Join(root, "home.md"), []byte("Home"), 0644))
+	cfg := walker.Config{Root: root, Extensions: []string{".md"}, Concurrency: 1}
+	paths := walkAll(t, cfg)
+
+	assert.Contains(t, paths, "home.md")
+	assert.Contains(t, paths, filepath.Join("security", "readme.md"))
+}
+
+// TestWalkerRootNotesRespectDepthLimit checks the root directory counts as
+// depth 0, so its notes are found even with the tightest depth limit.
+func TestWalkerRootNotesRespectDepthLimit(t *testing.T) {
+	root := makeTree(t)
+	require.NoError(t, os.WriteFile(filepath.Join(root, "home.md"), []byte("Home"), 0644))
+	cfg := walker.Config{Root: root, Extensions: []string{".md"}, MaxDepth: 1, Concurrency: 1}
+	paths := walkAll(t, cfg)
+
+	assert.Equal(t, []string{"home.md", filepath.Join("security", "readme.md")}, paths)
+}
+
+// TestWalkerRepeatedSymlinkDoesNotStopWalk guards review C2: returning
+// filepath.SkipDir for a symlink (a non-directory entry to WalkDir) skips
+// every remaining sibling in the parent directory. Two symlinks to the
+// same directory used to stop the walk of everything sorted after them.
+func TestWalkerRepeatedSymlinkDoesNotStopWalk(t *testing.T) {
+	root := makeTree(t)
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "zzz"), 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "zzz", "last.md"), []byte("Last"), 0644))
+	require.NoError(t, os.Symlink(filepath.Join(root, "security"), filepath.Join(root, "link1")))
+	require.NoError(t, os.Symlink(filepath.Join(root, "security"), filepath.Join(root, "link2")))
+
+	cfg := walker.Config{Root: root, Extensions: []string{".md"}, Concurrency: 1}
+	paths := walkAll(t, cfg)
+
+	assert.Contains(t, paths, filepath.Join("projects", "auth", "readme.md"))
+	assert.Contains(t, paths, filepath.Join("security", "readme.md"))
+	assert.Contains(t, paths, filepath.Join("zzz", "last.md"))
+}
+
+// TestWalkerExcludedSymlinkDoesNotStopWalk covers the other SkipDir path
+// for symlinks: a symlink whose name matches an exclude pattern.
+func TestWalkerExcludedSymlinkDoesNotStopWalk(t *testing.T) {
+	root := makeTree(t)
+	require.NoError(t, os.Symlink(filepath.Join(root, "security"), filepath.Join(root, "alink")))
+
+	cfg := walker.Config{Root: root, Extensions: []string{".md"}, Excludes: []string{"alink"}, Concurrency: 1}
+	paths := walkAll(t, cfg)
+
+	assert.Contains(t, paths, filepath.Join("projects", "auth", "readme.md"))
+	assert.Contains(t, paths, filepath.Join("security", "readme.md"))
+	for _, p := range paths {
+		assert.False(t, strings.HasPrefix(p, "alink"), "excluded symlink must not be indexed: %s", p)
+	}
+}
+
+// TestWalkerExcludesRelativePaths guards review C5: --exclude documents
+// "directory names or relative paths", and the watcher honours relative
+// paths, so the walker must too.
+func TestWalkerExcludesRelativePaths(t *testing.T) {
+	root := makeTree(t)
+	cfg := walker.Config{
+		Root: root, Extensions: []string{".md"}, Concurrency: 1,
+		Excludes: []string{filepath.Join("projects", "auth")},
+	}
+	paths := walkAll(t, cfg)
+
+	assert.NotContains(t, paths, filepath.Join("projects", "auth", "readme.md"))
+	assert.Contains(t, paths, filepath.Join("security", "readme.md"))
+}
+
+// TestWalkerExcludesRelativePathGlobs checks glob patterns over relative
+// paths ("security/*") are honoured, matching the watcher.
+func TestWalkerExcludesRelativePathGlobs(t *testing.T) {
+	root := makeTree(t)
+	cfg := walker.Config{
+		Root: root, Extensions: []string{".md"}, Concurrency: 1,
+		Excludes: []string{filepath.Join("security", "*")},
+	}
+	paths := walkAll(t, cfg)
+
+	assert.Contains(t, paths, filepath.Join("security", "readme.md"))
+	assert.NotContains(t, paths, filepath.Join("security", "oauth2", "token.md"))
+}
+
+func walkAll(t *testing.T, cfg walker.Config) []string {
+	t.Helper()
+	results, errs := walker.New(cfg, nil).Walk(context.Background())
+	return collect(t, results, errs)
+}

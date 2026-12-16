@@ -23,6 +23,12 @@ import (
 // where the Model field was introduced).
 var ErrUnsupportedVersion = errors.New("index format version unsupported")
 
+// NoVectorID marks a Node or Chunk with no entry in its vector index.
+// Vector IDs are dense from 0, so 0 cannot double as "none": before
+// format Version 7 it did, and a vectorless note aliased the real owner
+// of vector 0 (review C4).
+const NoVectorID = ^uint32(0)
+
 // Node is one indexed note (file) — despite the name, retained from the
 // original folder-level design. Since Version 3, RelPath is a note's
 // path, not a directory's; MerkleHash is a per-file hash (see
@@ -30,8 +36,11 @@ var ErrUnsupportedVersion = errors.New("index format version unsupported")
 type Node struct {
 	RelPath    string
 	MerkleHash [32]byte
-	VectorID   uint32
-	MTime      int64
+	// VectorID is the note's ID in the note-level vector index, or
+	// NoVectorID when the note has no summary vector (an empty or
+	// frontmatter-only note).
+	VectorID uint32
+	MTime    int64
 	// Tags and HasFrontmatter come from the note's YAML frontmatter block
 	// (see internal/parser.Note) — used for the untagged/no-frontmatter
 	// hygiene signals, and (Tags) reserved for Phase 2's tag-edge graph.
