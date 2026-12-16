@@ -549,6 +549,12 @@ make build-release
 
 ---
 
+## Licence
+
+Riffle is released under the [MIT License](LICENSE), copyright 2026 Allan Kent.
+
+Release binaries embed the [BAAI/bge-small-en-v1.5](https://huggingface.co/BAAI/bge-small-en-v1.5) embedding model and its tokenizer, which are published by BAAI under the MIT License. The model weights are not stored in this repository; `make fetch-model` downloads them from HuggingFace.
+
 ## Colophon
 
 Riffle was designed and built through conversational AI — specifically through an extended session with **Claude** (Anthropic), using Claude Code as the development environment. The project went from a problem statement to a working, tested Go binary without writing code by hand in the conventional sense. The experience of doing this is part of what the project is testing.
