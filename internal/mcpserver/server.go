@@ -153,7 +153,7 @@ func (s *Server) handleToolsList() any {
 		"tools": []any{
 			map[string]any{
 				"name":        "riffle_query",
-				"description": "Find the most relevant chunk of content for a query, combining keyword and semantic matching.",
+				"description": "Find the most relevant chunk of content for a query, combining keyword and semantic matching. Returns {query, root, relative, results}; each result path is relative to root. Results are in rank order; score is the best chunk's cosine similarity, not the sort key.",
 				"inputSchema": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -166,7 +166,7 @@ func (s *Server) handleToolsList() any {
 			},
 			map[string]any{
 				"name":        "riffle_status",
-				"description": "Return health and statistics for the current index.",
+				"description": "Return index statistics and vault hygiene counts: the same fields as `riffle status` (index_path, notes_count, chunks_count, index_size_mb, extensions, embedding_model, last_built, hygiene) plus mode (events or polling).",
 				"inputSchema": map[string]any{
 					"type":       "object",
 					"properties": map[string]any{},
@@ -229,26 +229,7 @@ func (s *Server) handleToolsCall(ctx context.Context, params json.RawMessage) (a
 }
 
 func (s *Server) callQuery(ctx context.Context, rawArgs json.RawMessage) (any, *jsonRPCError) {
-	var args queryArgs
-	if err := json.Unmarshal(rawArgs, &args); err != nil {
-		return nil, &jsonRPCError{Code: -32602, Message: "invalid arguments"}
-	}
-	if args.Q == "" {
-		return nil, &jsonRPCError{Code: -32602, Message: "q is required"}
-	}
-	if args.Top <= 0 {
-		args.Top = 5
-	}
-
-	results, err := s.idx.Query(ctx, args.Q, args.Top, args.Threshold)
-	if err != nil {
-		return nil, &jsonRPCError{Code: -32603, Message: err.Error()}
-	}
-
-	text, _ := json.Marshal(results)
-	return map[string]any{
-		"content": []any{map[string]any{"type": "text", "text": string(text)}},
-	}, nil
+	return runQueryTool(ctx, s.idx, s.root, rawArgs)
 }
 
 func (s *Server) callGraph(rawArgs json.RawMessage) (any, *jsonRPCError) {
@@ -279,21 +260,5 @@ func (s *Server) callGraph(rawArgs json.RawMessage) (any, *jsonRPCError) {
 }
 
 func (s *Server) callStatus() (any, *jsonRPCError) {
-	st := s.idx.Status()
-	payload := map[string]any{
-		"index":   st.Index,
-		"notes":   st.Notes,
-		"chunks":  st.Chunks,
-		"size":    st.Size,
-		"stale":   st.Stale,
-		"ext":     st.Ext,
-		"model":   st.Model,
-		"built":   st.Built,
-		"mode":    s.modeFunc(),
-		"hygiene": st.Hygiene.ToMap(),
-	}
-	text, _ := json.Marshal(payload)
-	return map[string]any{
-		"content": []any{map[string]any{"type": "text", "text": string(text)}},
-	}, nil
+	return runStatusTool(s.idx, s.modeFunc())
 }

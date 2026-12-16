@@ -8,10 +8,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
 // skipIfNoModel skips unless both model env vars are set: loadEmbedder
@@ -117,6 +119,19 @@ func TestEndToEnd(t *testing.T) {
 	}
 	assert.Contains(t, paths, filepath.Join("security", "oauth2", "notes.md"))
 
+	// 2b. An explicit --format overrides TTY detection (ADR-0005): plain
+	// gives one path per line even though stdout is not a terminal, and
+	// yaml gives the same envelope as JSON.
+	r := run("query", "OAuth authentication token", "--index", vault, "--format", "plain")
+	require.Equal(t, 0, r.ExitCode, r.Stderr)
+	assert.Contains(t, strings.Split(strings.TrimSpace(r.Stdout), "\n"), filepath.Join("security", "oauth2", "notes.md"))
+	r = run("status", "--index", vault, "--format", "yaml")
+	require.Equal(t, 0, r.ExitCode, r.Stderr)
+	var yamlEnv map[string]any
+	require.NoError(t, yaml.Unmarshal([]byte(r.Stdout), &yamlEnv), "stdout: %s", r.Stdout)
+	assert.Equal(t, "ok", yamlEnv["status"])
+	assert.Equal(t, 6, yamlEnv["result"].(map[string]any)["notes_count"])
+
 	// 3. Status.
 	res = run("status", "--index", vault).envelope(t)
 	assert.Equal(t, float64(6), res["notes_count"])
@@ -137,7 +152,7 @@ func TestEndToEnd(t *testing.T) {
 	assert.Equal(t, float64(1), res["changed"])
 
 	// 6. A query with no hits exits 1 with a JSON error on stderr.
-	r := run("query", "zzzz qqqq xxxx", "--index", vault, "--threshold", "0.99")
+	r = run("query", "zzzz qqqq xxxx", "--index", vault, "--threshold", "0.99")
 	assert.Equal(t, 1, r.ExitCode)
 	assert.Empty(t, r.Stdout)
 	var errObj map[string]any

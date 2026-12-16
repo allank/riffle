@@ -34,15 +34,20 @@ Sending note content to an external embedding API at index time creates a depend
 
 ### The Output Design Decision
 
-The default output mode is deliberately terse and machine-readable:
+Riffle picks its output for whoever is reading it (see `docs/adr/0005-cli-output-contract.md`):
+
+- **An agent, pipe or script** (stdout is not a terminal) gets a JSON envelope: `{"status":"ok","result":{...}}` on stdout, and errors as a JSON object on stderr. `--agent` forces this mode on a terminal.
+- **A person at a terminal** gets terse text: one path per line for `query`, a one-line `key=value` summary for the other commands. Scored tables, chunk snippets, progress bars and styled panels are opt-in via `--pretty`.
+- **An explicit `--format plain|json|yaml`** overrides both. Use `--format plain` to get the token-cheap path list from a script or agent:
 
 ```
+$ riffle query "OAuth token refresh" --format plain
 security/oauth2/token-refresh.md
 security/oauth2/pkce-flow.md
 projects/auth-service/notes.md
 ```
 
-One path per line. No scores, no decorations, no colour codes. An agent can paste this directly into context or use it as input to a file-reading step. Human-readable output — scored tables, chunk snippets, progress bars, styled status panels — is opt-in via `--pretty`. The tool is designed for the machine first and the human second.
+The CLI and the MCP tools (`riffle watch`) return the same fields, so an agent learns one vocabulary.
 
 ---
 
@@ -65,7 +70,7 @@ Riffle went through a significant rebuild (see `docs/riffle-architecture-v2.md` 
 
 **What changed.** The index moved from folder-level summaries to note/chunk-level retrieval — each note is parsed, chunked at heading/paragraph boundaries, and embedded individually rather than summarised as part of its containing folder. Keyword search (BM25) now runs alongside semantic search, fused via Reciprocal Rank Fusion. A graph layer (explicit wikilinks, semantic k-NN, shared tags) and PageRank centrality now inform ranking, explorable directly via `riffle graph`. The embedding model changed too: `all-MiniLM-L6-v2` via ONNX Runtime was replaced with `BAAI/bge-small-en-v1.5` via a hand-written pure-Go forward pass — no ONNX Runtime, no CGo, no C compiler needed to build.
 
-**Clean and reindex.** The on-disk index format has changed repeatedly across this rebuild (store format is now version 6). An incompatible old index is auto-detected and triggers a full rebuild on its own, so nothing will silently misbehave — but the cleanest migration path is still to start fresh rather than rely on that fallback:
+**Clean and reindex.** The on-disk index format has changed repeatedly across this rebuild (store format is now version 7). An incompatible old index is auto-detected and triggers a full rebuild on its own when you run `riffle index` or `riffle watch`; `query`, `status` and `graph` report the version mismatch until you do. The cleanest migration path is still to start fresh rather than rely on that fallback:
 
 ```bash
 riffle clean
@@ -79,6 +84,8 @@ riffle index ~/vault --full
 ```bash
 riffle index ~/vault --exclude my-project,large-attachments-folder
 ```
+
+**Output and MCP changes (2026-12).** `--format plain|json|yaml` now works and overrides terminal detection. The `riffle_query` MCP tool now returns an object (`query`, `root`, `relative`, `results`) instead of a bare array, and `riffle_status` uses the CLI's field names (`notes_count`, `index_size_mb`, `last_built` and so on). See the [Output contract](#output-contract) and ADR-0005.
 
 Excluded directories are skipped entirely during the walk — no directory listing, no stat calls on their contents — not just filtered out afterward.
 
@@ -96,8 +103,23 @@ riffle index ~/vault
 
 On first run, every note is parsed, chunked, and embedded, and a graph (explicit/semantic/tag edges) plus PageRank centrality are computed over the whole vault. On subsequent runs, only notes whose content hash has changed are re-parsed and re-embedded — everything else is carried over.
 
+On a terminal (or with `--format plain`):
 ```
 indexed path=/home/user/vault changed=14 skipped=312 ext=.md duration=2.1s
+```
+
+For agents and pipes (or with `--format json`):
+```json
+{
+  "status": "ok",
+  "result": {
+    "path": "/home/user/vault",
+    "changed": 14,
+    "skipped": 312,
+    "extensions": [".md"],
+    "duration_seconds": 2.1
+  }
+}
 ```
 
 With `--pretty`, the progress bar tracks files (not directories), and shows the note currently being embedded plus a running chunk count:
@@ -118,6 +140,7 @@ With `--pretty`, the progress bar tracks files (not directories), and shows the 
 | `--exclude <list>` | none | Comma-separated directory names or vault-relative paths (globs allowed, e.g. `work/monorepo`, `work/*/vendor`) to exclude from the walk entirely |
 | `--concurrency <n>` | NumCPU | Goroutine count for parallel embedding |
 | `--pretty` | false | Show progress bar |
+| `--format <fmt>` | auto | `plain`, `json` or `yaml`; see [Output contract](#output-contract) |
 
 ---
 
@@ -189,7 +212,9 @@ If the event subscription is lost, the daemon logs a warning and falls back to p
 }
 ```
 
-`riffle_status`: no parameters — returns index stats, hygiene summary, and current watcher `mode`.
+`riffle_status`: no parameters.
+
+**MCP results.** Each tool returns one text content block holding JSON, with the same fields as the CLI's `result` object (no `status` envelope): `riffle_query` returns the [`riffle query`](#riffle-query-text) object (`query`, `root`, `relative`, `results`), `riffle_graph` the [`riffle graph`](#riffle-graph-path) object, and `riffle_status` the [`riffle status`](#riffle-status) object plus `mode` (`events` or `polling`). Result paths are relative to `root`.
 
 **No daemonisation.** `riffle watch` is a foreground process. For background operation, use your OS process supervisor. Sample unit files:
 
@@ -249,34 +274,46 @@ Finds the most relevant chunk of content for a natural-language query, combining
 riffle query "OAuth token refresh"
 ```
 
-Default output (one path per line, relative to index root):
+On a terminal (or with `--format plain`), one path per line, relative to the vault root:
 ```
 security/oauth2/token-refresh.md
 security/oauth2/pkce-flow.md
 projects/auth-service/notes.md
 ```
 
-JSON output (`--format json`):
+For agents and pipes (or with `--format json`; `--format yaml` gives the same fields as YAML):
 ```json
 {
-  "query": "OAuth token refresh",
-  "root": "/home/user/vault",
-  "relative": true,
-  "results": [
-    {
-      "path": "security/oauth2/token-refresh.md",
-      "score": 0.91,
-      "relevant_chunk": "Token Rotation",
-      "chunk_text": "Every refresh issues a new access token...",
-      "token_estimate": 42,
-      "centrality_score": 0.26,
-      "reached_via": []
-    }
-  ]
+  "status": "ok",
+  "result": {
+    "query": "OAuth token refresh",
+    "root": "/home/user/vault",
+    "relative": true,
+    "results": [
+      {
+        "path": "security/oauth2/token-refresh.md",
+        "score": 0.91,
+        "relevant_chunk": "Token Rotation",
+        "chunk_text": "Every refresh issues a new access token...",
+        "token_estimate": 42,
+        "centrality_score": 0.26,
+        "reached_via": []
+      }
+    ]
+  }
 }
 ```
 
-`centrality_score` is the note's stored PageRank centrality (already factored into ranking, not just informational). `reached_via` is the edge path — type and intermediate notes — connecting this result to the nearest sufficiently-central note within a small hop bound; empty if the result is already central, isolated, or has no such note reachable nearby.
+- `root` is the absolute vault root; `path` is relative to it unless `--relative=false`.
+- Results are in rank order: fused keyword + semantic rank plus a small centrality boost. `score` is the cosine similarity of the best-matching chunk, not the sort key, so it need not decrease down the list.
+- `chunk_text` is read from the note on disk at query time; `token_estimate` is roughly characters ÷ 4.
+- `centrality_score` is the note's stored PageRank centrality (already factored into ranking, not just informational).
+- `reached_via` is always present. It lists the edge path (`edge_type`, `path`) connecting this result to the nearest sufficiently-central note within a small hop bound, and is `[]` if the result is already central, isolated, or has no such note nearby.
+
+When nothing matches, stdout is empty, the exit code is `1`, and stderr carries the error (JSON for agents and pipes):
+```json
+{ "code": 1, "error": "no_results", "message": "no relevant content found matching the query", "suggestion": "...", "recoverable": true }
+```
 
 Pretty table (`--pretty`):
 ```
@@ -295,12 +332,12 @@ Pretty table (`--pretty`):
 |---|---|---|
 | `--index <path>` | Auto-discover from CWD | Path to index root |
 | `--top <n>` | 5 | Number of results |
-| `--threshold <f>` | 0.0 | Minimum semantic similarity score (0.0–1.0) |
-| `--format <fmt>` | `plain` | `plain`, `json`, or `yaml` |
-| `--relative` | true | Relative paths (vault-portable) |
+| `--threshold <f>` | 0.0 | Minimum cosine similarity (0.0–1.0) for semantically recalled hits; keyword-only hits are not filtered |
+| `--format <fmt>` | auto | `plain`, `json` or `yaml`; see [Output contract](#output-contract) |
+| `--relative` | true | Relative paths (vault-portable); `--relative=false` for absolute |
 | `--pretty` | false | Human-readable scored table with chunk snippets |
 
-**Exit codes:** `0` success, `1` no results above threshold, `2` error.
+**Exit codes:** `0` success, `1` no results above threshold or a usage error, `2` tool error.
 
 ---
 
@@ -308,9 +345,39 @@ Pretty table (`--pretty`):
 
 Shows health and statistics for the current index, including a vault-level hygiene summary.
 
+On a terminal (or with `--format plain`):
 ```
-index=vault/.riffle/index.bin notes=684 chunks=2130 size=8.4MB stale=0 ext=.md relative=true model=bge-small-en-v1.5 built=2026-07-18T10:22:01Z hygiene=isolated=12,untagged=88
+index=/home/user/vault/.riffle/index.bin notes=684 chunks=2130 size=8.4MB stale=0 ext=.md relative=true model=bge-small-en-v1.5 built=2026-07-18T10:22:01Z hygiene=isolated=12,untagged=88
 ```
+
+For agents and pipes (or with `--format json`). `riffle_status` over MCP returns the same fields plus `mode`:
+```json
+{
+  "status": "ok",
+  "result": {
+    "index_path": "/home/user/vault/.riffle/index.bin",
+    "notes_count": 684,
+    "chunks_count": 2130,
+    "stale_entries": 0,
+    "index_size_mb": 8.4,
+    "extensions": [".md"],
+    "relative_paths": true,
+    "embedding_model": "bge-small-en-v1.5",
+    "last_built": "2026-07-18T10:22:01Z",
+    "hygiene": {
+      "total_notes": 684,
+      "isolated": { "count": 12, "percentage": 1.75 },
+      "untagged": { "count": 88, "percentage": 12.87 },
+      "no_frontmatter": { "count": 4, "percentage": 0.58 },
+      "short": { "count": 31, "percentage": 4.53 },
+      "broken_link": { "count": 2, "percentage": 0.29 },
+      "stub": { "count": 9, "percentage": 1.32 }
+    }
+  }
+}
+```
+
+`stale_entries` is reserved and currently always `0`.
 
 With `--pretty`:
 ```
@@ -348,23 +415,33 @@ riffle graph notes/hub.md
 riffle graph notes/hub.md --depth 3 --edge-types explicit,tag
 ```
 
-JSON output:
+The seed path is relative to the vault root and includes the extension.
+
+On a terminal (or with `--format plain`), a one-line summary:
+```
+graph seed=notes/hub.md nodes=2 edges=2
+```
+
+For agents and pipes (or with `--format json`). `riffle_graph` over MCP returns the same `result` object:
 ```json
 {
-  "seed": "notes/hub.md",
-  "depth": 2,
-  "nodes": [
-    { "path": "notes/hub.md", "hop": 0 },
-    { "path": "notes/leaf.md", "hop": 1 }
-  ],
-  "edges": [
-    { "source": "notes/hub.md", "target": "notes/leaf.md", "type": "explicit", "weight": 1.0, "context": "See leaf for detail." },
-    { "source": "notes/hub.md", "target": "notes/leaf.md", "type": "semantic", "weight": 0.89 }
-  ]
+  "status": "ok",
+  "result": {
+    "seed": "notes/hub.md",
+    "depth": 2,
+    "nodes": [
+      { "path": "notes/hub.md", "hop": 0 },
+      { "path": "notes/leaf.md", "hop": 1 }
+    ],
+    "edges": [
+      { "source": "notes/hub.md", "target": "notes/leaf.md", "type": "explicit", "weight": 1.0, "context": "See leaf for detail." },
+      { "source": "notes/hub.md", "target": "notes/leaf.md", "type": "semantic", "weight": 0.89 }
+    ]
+  }
 }
 ```
 
-With `--pretty`, a hop-grouped node list plus an edge list annotated with type and weight.
+`edge_types` appears only when `--edge-types` was given; `context` only on explicit and tag edges. With `--pretty`, a hop-grouped node list plus an edge list annotated with type and weight.
 
 The result is an *induced* subgraph, not just a traversal tree: every edge between two notes that both end up within `--depth` hops is included, even a connection discovered via a different path than the one used to reach either note.
 
@@ -376,17 +453,36 @@ The result is an *induced* subgraph, not just a traversal tree: every edge betwe
 | `--depth <n>` | 2 | Number of hops to traverse from the seed note |
 | `--edge-types <list>` | all | Comma-separated filter: `explicit`, `semantic`, `tag` |
 | `--pretty` | false | Human-readable hop-grouped view |
+| `--format <fmt>` | auto | `plain`, `json` or `yaml`; see [Output contract](#output-contract) |
 
 ---
 
 ### `riffle clean`
 
-Removes the `.riffle/` directory entirely.
+Removes the `.riffle/` directory entirely. Accepts `--index <path>` and `--format`.
 
 ```bash
 riffle clean
 # removed /home/user/vault/.riffle
 ```
+
+For agents and pipes: `{"status":"ok","result":{"path":"/home/user/vault/.riffle","removed":true}}`.
+
+---
+
+### Output contract
+
+Every command except `watch` takes `--format` (decision record: `docs/adr/0005-cli-output-contract.md`).
+
+| Situation | stdout | Errors (stderr) |
+|---|---|---|
+| Terminal, no `--format` | Human text (`--pretty` for the styled view) | `Error:` / `Hint:` lines |
+| Not a terminal, or `--agent`, no `--format` | JSON envelope `{"status":"ok","result":{...}}` | JSON object |
+| `--format plain` | Human text, whatever stdout is | As above, by terminal |
+| `--format json` | JSON envelope | JSON object |
+| `--format yaml` | The same envelope as YAML | JSON object |
+
+An error object has `code` (the exit code), `error` (a type such as `no_results`, `invalid_argument` or `execution_error`), `message`, `suggestion` and `recoverable`. Exit codes: `0` success, `1` no results or a usage error, `2` tool error. `riffle <command> --schema` prints a machine-readable description of each command's arguments, flags and result shape.
 
 ---
 
@@ -397,9 +493,6 @@ riffle clean
 ```toml
 [defaults]
 top = 5
-format = "plain"    # or "json", "yaml"
-pretty = false
-relative = true
 
 [index]
 exclude = ["__pycache__", ".DS_Store", ".trash"]
@@ -411,6 +504,8 @@ concurrency = 0     # 0 = NumCPU
 listen      = "127.0.0.1:7424"   # bind address; "0.0.0.0:7424" for network access
 debounce_ms = 500                 # quiet window before triggering re-index after FS events
 ```
+
+The `[defaults]` keys `format`, `pretty` and `relative` are accepted for compatibility but not read: use the flags. Output format is deliberately not configurable, because a config default would change what agents receive (see ADR-0005).
 
 The following directories are **always excluded** regardless of config or flags:
 

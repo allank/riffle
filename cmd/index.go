@@ -2,10 +2,10 @@ package cmd
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -31,9 +31,10 @@ func init() {
 	indexCmd.Flags().StringSlice("exclude", nil, "Directory names or relative paths to exclude from walking and indexing")
 	indexCmd.Flags().Int("concurrency", 0, "Goroutine count (0=NumCPU)")
 	indexCmd.Flags().Bool("pretty", false, "Show progress")
+	addFormatFlag(indexCmd)
 
 	murlicobra.Annotate(indexCmd, murli.Metadata{
-		AgentDescription: "Builds or updates the semantic note/chunk index recursively. Uses bottom-up Merkle Tree propagation for incremental O(1) change detection and caching.",
+		AgentDescription: "Builds or updates the note/chunk index recursively. Incremental: only notes whose path, mtime or size changed are re-parsed and re-embedded.",
 		WhenToUse:        "Use when you want to create an index for a folder or refresh an existing index after directories or markdown files have changed.",
 		Idempotent:       true,
 		Arguments: []murli.ArgumentMetadata{
@@ -41,7 +42,7 @@ func init() {
 		},
 		Returns: &murli.ReturnSchema{
 			Type:        "json",
-			Description: "Summary of indexed files and duration",
+			Description: "The murli envelope {\"status\":\"ok\",\"result\":{...}} whose result is described by shape",
 			Shape: map[string]any{
 				"path":             "string (absolute path of the index root)",
 				"changed":          "int (count of notes updated/indexed)",
@@ -225,8 +226,6 @@ func runIndex(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	writer := murlicobra.NewWriter(cmd)
-
 	indexbuild.ComputeCrossNoteHygiene(newStore)
 	if err := indexbuild.BuildGraph(newStore, existing, dirtyNoteIDs); err != nil {
 		return fmt.Errorf("build graph: %w", err)
@@ -239,17 +238,12 @@ func runIndex(cmd *cobra.Command, args []string) error {
 
 	dur := time.Since(start).Seconds()
 
-	payload := map[string]any{
-		"path":             root,
-		"changed":          int(changed.Load()),
-		"skipped":          int(skipped.Load()),
-		"extensions":       cfg.Ext,
-		"duration_seconds": dur,
+	payload := output.IndexPayload{
+		Path:            root,
+		Changed:         int(changed.Load()),
+		Skipped:         int(skipped.Load()),
+		Extensions:      cfg.Ext,
+		DurationSeconds: dur,
 	}
-
-	humanText := fmt.Sprintf("indexed path=%s changed=%d skipped=%d ext=%s duration=%.1fs",
-		root, int(changed.Load()), int(skipped.Load()), strings.Join(cfg.Ext, ","), dur)
-
-	writer.WriteSuccess(humanText, payload)
-	return nil
+	return emit(cmd, func(w io.Writer) { output.WriteIndexLLM(w, payload) }, payload)
 }

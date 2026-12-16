@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -14,14 +15,15 @@ import (
 func init() {
 	rootCmd.AddCommand(cleanCmd)
 	cleanCmd.Flags().String("index", "", "Path to index root")
+	addFormatFlag(cleanCmd)
 
 	murlicobra.Annotate(cleanCmd, murli.Metadata{
-		AgentDescription: "Deletes the `.riffle` directory containing the summary and vector index files.",
+		AgentDescription: "Deletes the `.riffle` directory containing the index file.",
 		WhenToUse:        "Use when you want to wipe clean the entire local Riffle search index state or reset the index from scratch.",
 		Idempotent:       true,
 		Returns: &murli.ReturnSchema{
 			Type:        "json",
-			Description: "Summary of deleted index location",
+			Description: "The murli envelope {\"status\":\"ok\",\"result\":{...}} whose result is described by shape",
 			Shape: map[string]any{
 				"path":    "string (absolute path of the index root)",
 				"removed": "bool (always true on success)",
@@ -41,7 +43,6 @@ var cleanCmd = &cobra.Command{
 }
 
 func runClean(cmd *cobra.Command, args []string) error {
-	writer := murlicobra.NewWriter(cmd)
 	indexRoot, _ := cmd.Flags().GetString("index")
 	var err error
 	if indexRoot == "" {
@@ -49,6 +50,9 @@ func runClean(cmd *cobra.Command, args []string) error {
 		if err != nil {
 			return err
 		}
+	}
+	if indexRoot, err = filepath.Abs(indexRoot); err != nil {
+		return err
 	}
 	riffleDir := filepath.Join(indexRoot, ".riffle")
 	if err := os.RemoveAll(riffleDir); err != nil {
@@ -58,7 +62,5 @@ func runClean(cmd *cobra.Command, args []string) error {
 		"path":    riffleDir,
 		"removed": true,
 	}
-	humanText := fmt.Sprintf("removed %s", riffleDir)
-	writer.WriteSuccess(humanText, payload)
-	return nil
+	return emit(cmd, func(w io.Writer) { fmt.Fprintf(w, "removed %s\n", riffleDir) }, payload)
 }

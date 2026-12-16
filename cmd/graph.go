@@ -2,7 +2,7 @@ package cmd
 
 import (
 	"fmt"
-	"os"
+	"io"
 	"path/filepath"
 	"strings"
 
@@ -22,17 +22,18 @@ func init() {
 	graphCmd.Flags().Int("depth", 2, "Number of hops to traverse from the seed note")
 	graphCmd.Flags().String("edge-types", "", "Comma-separated edge type filter: explicit,semantic,tag (default: all)")
 	graphCmd.Flags().Bool("pretty", false, "Human-readable hop-grouped view")
+	addFormatFlag(graphCmd)
 
 	murlicobra.Annotate(graphCmd, murli.Metadata{
 		AgentDescription: "Returns a note's subgraph — its neighbors out to a given depth, annotated with edge type and weight.",
 		WhenToUse:        "Use for structured multi-hop reasoning about vault structure (e.g. \"what else references this note?\"), not for content search — use riffle query for that.",
 		Idempotent:       true,
 		Arguments: []murli.ArgumentMetadata{
-			{Name: "path", Type: "string", Required: true, Description: "Path to the seed note, relative to the vault root"},
+			{Name: "path", Type: "string", Required: true, Description: "Path to the seed note, relative to the vault root, including the extension (e.g. notes/hub.md)"},
 		},
 		Returns: &murli.ReturnSchema{
 			Type:        "json",
-			Description: "The seed note plus its neighbors out to --depth hops",
+			Description: "The murli envelope {\"status\":\"ok\",\"result\":{...}}: the seed note plus its neighbors out to --depth hops. Same shape as the riffle_graph MCP tool.",
 			Shape: map[string]any{
 				"seed":       "string (the seed note's path)",
 				"depth":      "int (hops traversed)",
@@ -78,6 +79,9 @@ func runGraph(cmd *cobra.Command, args []string) error {
 			return err
 		}
 	}
+	if indexRoot, err = filepath.Abs(indexRoot); err != nil {
+		return err
+	}
 	indexPath := filepath.Join(indexRoot, ".riffle", "index.bin")
 
 	noteIdx, err := vector.New(384, 0)
@@ -122,16 +126,12 @@ func runGraph(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	writer := murlicobra.NewWriter(cmd)
-
-	if writer.IsTTY() {
+	human := func(w io.Writer) {
 		if pretty {
-			output.WritePrettyGraph(os.Stdout, sg)
+			output.WritePrettyGraph(w, sg)
 		} else {
-			output.WriteGraphLLM(os.Stdout, sg)
+			output.WriteGraphLLM(w, sg)
 		}
-	} else {
-		writer.WriteSuccess("", output.GraphPayload(sg, depth, edgeTypes))
 	}
-	return nil
+	return emit(cmd, human, output.GraphPayload(sg, depth, edgeTypes))
 }

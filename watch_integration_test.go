@@ -60,8 +60,8 @@ func getStatusBuiltTime(t *testing.T, addr string) string {
 	item := content[0].(map[string]any)
 	var st map[string]any
 	require.NoError(t, json.Unmarshal([]byte(item["text"].(string)), &st))
-	built, ok := st["built"].(string)
-	require.True(t, ok, "expected built field to be a string")
+	built, ok := st["last_built"].(string)
+	require.True(t, ok, "expected last_built field to be a string")
 	return built
 }
 
@@ -133,7 +133,7 @@ func TestWatchEndToEnd(t *testing.T) {
 	var st map[string]any
 	require.NoError(t, json.Unmarshal([]byte(item["text"].(string)), &st))
 	assert.Equal(t, "events", st["mode"])
-	notes, ok := st["notes"].(float64)
+	notes, ok := st["notes_count"].(float64)
 	require.True(t, ok, "riffle_status must report a numeric note count: %v", st)
 	assert.Equal(t, float64(6), notes)
 
@@ -142,12 +142,15 @@ func TestWatchEndToEnd(t *testing.T) {
 	assert.Nil(t, queryResult["error"])
 	qContent := queryResult["result"].(map[string]any)["content"].([]any)
 	qItem := qContent[0].(map[string]any)
-	var queryResults []map[string]any
-	require.NoError(t, json.Unmarshal([]byte(qItem["text"].(string)), &queryResults))
+	// Same shape as `riffle query` (ADR-0005): query, root, results.
+	var queryPayload map[string]any
+	require.NoError(t, json.Unmarshal([]byte(qItem["text"].(string)), &queryPayload))
+	assert.Equal(t, vault, queryPayload["root"])
+	queryResults, _ := queryPayload["results"].([]any)
 	assert.NotEmpty(t, queryResults)
 	found := false
 	for _, r := range queryResults {
-		if strings.Contains(r["path"].(string), "oauth2") {
+		if strings.Contains(r.(map[string]any)["path"].(string), "oauth2") {
 			found = true
 		}
 	}
