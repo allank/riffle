@@ -1,6 +1,12 @@
+<p align="center">
+  <img src="docs/assets/logo.svg" width="128" height="128" alt="Riffle logo: a fanned stack of notes with one highlighted passage">
+</p>
+
 # Riffle
 
 A single-binary CLI that builds and queries a semantic index of a local Markdown vault — primarily aimed at Obsidian vaults and other large note collections.
+
+Riffle lets a coding agent ask for the one passage it needs instead of walking the file tree. None of its parts are new: BM25 keyword search, sentence embeddings, Reciprocal Rank Fusion, a wikilink and tag graph with PageRank, and an MCP server all have prior art. What Riffle tries is the combination, for a personal note graph: offline, with the embedding model inside one Go binary, plus an agent skill (`riffle skill`) that tells the agent how to use it.
 
 ---
 
