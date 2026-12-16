@@ -37,8 +37,8 @@ type Chunk struct {
 
 // Note is the parsed result of one Markdown file.
 type Note struct {
-	Title     string
-	Tags      []string
+	Title string
+	Tags  []string
 	// HasFrontmatter is true if the file had a leading YAML frontmatter
 	// block at all, independent of whether it contained a tags field —
 	// used for the no-frontmatter hygiene signal.
@@ -166,9 +166,9 @@ func cleanValue(s string) string {
 // returns the first heading seen as the note's title.
 func extractChunks(body []byte, bodyOffset int) (title string, chunks []Chunk) {
 	type paragraph struct {
-		heading             string
-		text                string
-		startByte, endByte  int
+		heading            string
+		text               string
+		startByte, endByte int
 	}
 
 	var paragraphs []paragraph

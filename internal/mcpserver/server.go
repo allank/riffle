@@ -281,14 +281,14 @@ func (s *Server) callGraph(rawArgs json.RawMessage) (any, *jsonRPCError) {
 func (s *Server) callStatus() (any, *jsonRPCError) {
 	st := s.idx.Status()
 	payload := map[string]any{
-		"index":  st.Index,
-		"notes":  st.Notes,
-		"chunks": st.Chunks,
-		"size":   st.Size,
-		"stale":  st.Stale,
-		"ext":    st.Ext,
-		"model":  st.Model,
-		"built":  st.Built,
+		"index":   st.Index,
+		"notes":   st.Notes,
+		"chunks":  st.Chunks,
+		"size":    st.Size,
+		"stale":   st.Stale,
+		"ext":     st.Ext,
+		"model":   st.Model,
+		"built":   st.Built,
 		"mode":    s.modeFunc(),
 		"hygiene": st.Hygiene.ToMap(),
 	}

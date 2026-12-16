@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "These files need gofmt -w:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: go vet
+        run: go vet ./... && go vet -tags integration .
+
+      # The model (~127MB) and tokenizer are gitignored and fetched from
+      # HuggingFace. Cache them so CI doesn't download them on every run.
+      - name: Cache model
+        id: model-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            internal/embedder/model/model.safetensors
+            internal/embedder/model/tokenizer.json
+            internal/tokenizer/data/tokenizer.json
+          key: bge-small-en-v1.5-${{ hashFiles('Makefile') }}
+
+      - name: Fetch model
+        run: make fetch-model
+
+      - name: go test
+        run: go test ./...
+
+      - name: go test -race
+        run: go test -race ./...
+
+      - name: Integration tests
+        env:
+          RIFFLE_MODEL_PATH: ${{ github.workspace }}/internal/embedder/model/model.safetensors
+          RIFFLE_TOKENIZER_PATH: ${{ github.workspace }}/internal/embedder/model/tokenizer.json
+        run: go test -tags integration -count=1 .
