@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-labelledby="title">
+  <title id="title">Riffle mark: a fanned stack of notes with one highlighted passage</title>
+  <g transform="translate(10 8)">
+    <rect x="34" y="22" width="64" height="84" rx="8" fill="#5B6B8C" transform="rotate(-18 34 106)"/>
+    <rect x="34" y="22" width="64" height="84" rx="8" fill="#8394B8" transform="rotate(-9 34 106)"/>
+    <rect x="34" y="22" width="64" height="84" rx="8" fill="#FBF8F1" stroke="#1B2333" stroke-width="4"/>
+    <g stroke="#B9C1D0" stroke-width="4" stroke-linecap="round">
+      <line x1="45" y1="38" x2="85" y2="38"/>
+      <line x1="45" y1="49" x2="78" y2="49"/>
+      <line x1="45" y1="84" x2="82" y2="84"/>
+      <line x1="45" y1="95" x2="70" y2="95"/>
+    </g>
+    <rect x="40" y="58" width="52" height="16" rx="8" fill="#F2A93B"/>
+    <line x1="47" y1="66" x2="84" y2="66" stroke="#1B2333" stroke-width="4" stroke-linecap="round"/>
+  </g>
+</svg>
