@@ -1,4 +1,4 @@
-riffle
+/riffle
 riffle-*
 internal/embedder/model/model.safetensors
 internal/embedder/model/tokenizer.json

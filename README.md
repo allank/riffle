@@ -486,6 +486,18 @@ An error object has `code` (the exit code), `error` (a type such as `no_results`
 
 ---
 
+## Agent skill
+
+The binary carries an agent skill (`SKILL.md`) that tells an LLM agent when to use Riffle, how to read its output, and what to avoid. It is embedded at build time, so it always matches the installed version ([ADR-0006](docs/adr/0006-embedded-agent-skill.md)). Install it into your agent's skills directory, for example Claude Code's:
+
+```bash
+riffle skill --install ~/.claude/skills    # writes ~/.claude/skills/riffle/SKILL.md
+```
+
+`--install` refuses to replace a `SKILL.md` that differs from this version's; add `--force` to replace it. Re-run it after upgrading Riffle. To read the skill, run `riffle skill`; to save it elsewhere, use `riffle skill --format plain > SKILL.md` (without `--format plain`, redirected output is the JSON envelope). The source is [`skills/riffle/SKILL.md`](skills/riffle/SKILL.md).
+
+---
+
 ## Configuration
 
 `~/.config/riffle/config.toml` — all settings can be overridden per-invocation with flags:
