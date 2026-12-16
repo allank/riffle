@@ -6,6 +6,7 @@ import (
 	"github.com/allank/riffle/internal/indexbuild"
 	"github.com/allank/riffle/internal/store"
 	"github.com/allank/riffle/internal/vector"
+	"github.com/allank/riffle/internal/walker"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -136,4 +137,64 @@ func TestComputePageRankFavorsWellLinkedNoteOverIsolatedNote(t *testing.T) {
 
 	assert.Greater(t, s.Nodes[0].CentralityScore, s.Nodes[5].CentralityScore,
 		"the well-linked hub must score higher centrality than the isolated note")
+}
+
+// newIndexes returns empty 4-dim note/chunk indexes for graph tests.
+func newIndexes(t *testing.T) indexbuild.Indexes {
+	t.Helper()
+	noteIdx, err := vector.New(4, 0)
+	require.NoError(t, err)
+	chunkIdx, err := vector.New(4, 0)
+	require.NoError(t, err)
+	return indexbuild.Indexes{Note: noteIdx, Chunk: chunkIdx}
+}
+
+// TestVectorlessNotesGetNoSemanticEdges guards review C4: a note with no
+// summary vector (empty or frontmatter-only, common as Obsidian's
+// "Untitled.md") used to keep VectorID 0, aliasing the real owner of
+// vector 0. It then inherited that note's neighbours as weight-1.0
+// semantic edges, and edges *to* the real owner were attributed to it.
+func TestVectorlessNotesGetNoSemanticEdges(t *testing.T) {
+	s := store.New("/vault", []string{".md"})
+	idx := newIndexes(t)
+	same := []float32{1, 0, 0, 0}
+	indexbuild.AddNote(s, idx, walker.NoteResult{RelPath: "a.md", NoteVector: same})
+	indexbuild.AddNote(s, idx, walker.NoteResult{RelPath: "empty1.md"})
+	indexbuild.AddNote(s, idx, walker.NoteResult{RelPath: "b.md", NoteVector: same})
+	indexbuild.AddNote(s, idx, walker.NoteResult{RelPath: "empty2.md"})
+	s.Vector = idx.Note
+
+	assert.Equal(t, store.NoVectorID, s.Nodes[1].VectorID)
+	assert.Equal(t, store.NoVectorID, s.Nodes[3].VectorID)
+
+	require.NoError(t, indexbuild.BuildGraph(s, nil, []uint32{0, 1, 2, 3}))
+
+	var got [][2]string
+	for _, e := range s.Edges {
+		if e.Type == store.EdgeSemantic {
+			got = append(got, [2]string{s.Nodes[e.SourceID].RelPath, s.Nodes[e.TargetID].RelPath})
+		}
+	}
+	assert.ElementsMatch(t, [][2]string{{"a.md", "b.md"}, {"b.md", "a.md"}}, got)
+}
+
+// TestCarryOverVectorlessNoteStaysVectorless is the carry-over half of
+// C4: an unchanged note without a vector must not pick up vector 0 (or
+// any other note's vector) when carried into a fresh store.
+func TestCarryOverVectorlessNoteStaysVectorless(t *testing.T) {
+	old := store.New("/vault", []string{".md"})
+	oldIdx := newIndexes(t)
+	indexbuild.AddNote(old, oldIdx, walker.NoteResult{RelPath: "a.md", NoteVector: []float32{1, 0, 0, 0}})
+	indexbuild.AddNote(old, oldIdx, walker.NoteResult{RelPath: "empty.md"})
+	old.Vector = oldIdx.Note
+	old.ChunkVector = oldIdx.Chunk
+
+	fresh := store.New("/vault", []string{".md"})
+	idx := newIndexes(t)
+	indexbuild.CarryOverNote(old, "a.md", fresh, idx)
+	indexbuild.CarryOverNote(old, "empty.md", fresh, idx)
+
+	assert.Equal(t, uint32(0), fresh.Nodes[0].VectorID)
+	assert.Equal(t, store.NoVectorID, fresh.Nodes[1].VectorID)
+	assert.Equal(t, 1, idx.Note.Len(), "only the real note's vector is carried over")
 }

@@ -2,6 +2,7 @@ package output_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/allank/riffle/internal/output"
 	"github.com/allank/riffle/internal/store"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestPlainQuery(t *testing.T) {
@@ -23,7 +25,9 @@ func TestPlainQuery(t *testing.T) {
 	assert.Equal(t, "projects/auth", lines[1])
 }
 
-func TestJSONQuery(t *testing.T) {
+// TestQueryPayloadShape pins the query result vocabulary shared by the
+// CLI and MCP (ADR-0005, review D2).
+func TestQueryPayloadShape(t *testing.T) {
 	results := []output.QueryResult{
 		{
 			Path:          "security/oauth2/notes.md",
@@ -31,17 +35,54 @@ func TestJSONQuery(t *testing.T) {
 			RelevantChunk: "Token Rotation",
 			ChunkText:     "Every refresh issues a new access token.",
 			TokenEstimate: 12,
+			ReachedVia:    output.ReachedViaFromIndexbuild(nil),
 		},
 	}
-	var buf bytes.Buffer
-	output.WriteJSONQuery(&buf, "OAuth", "/vault", true, results)
-	out := buf.String()
-	assert.Contains(t, out, `"query"`)
-	assert.Contains(t, out, `"security/oauth2/notes.md"`)
-	assert.Contains(t, out, `0.91`)
-	assert.Contains(t, out, `"relevant_chunk": "Token Rotation"`)
-	assert.Contains(t, out, `"chunk_text": "Every refresh issues a new access token."`)
-	assert.Contains(t, out, `"token_estimate": 12`)
+	raw, err := json.Marshal(output.NewQueryPayload("OAuth", "/vault", true, results))
+	require.NoError(t, err)
+	var got map[string]any
+	require.NoError(t, json.Unmarshal(raw, &got))
+	assert.Equal(t, "OAuth", got["query"])
+	assert.Equal(t, "/vault", got["root"])
+	assert.Equal(t, true, got["relative"])
+	r := got["results"].([]any)[0].(map[string]any)
+	assert.Equal(t, "security/oauth2/notes.md", r["path"])
+	assert.Equal(t, "Token Rotation", r["relevant_chunk"])
+	assert.Equal(t, "Every refresh issues a new access token.", r["chunk_text"])
+	assert.Equal(t, float64(12), r["token_estimate"])
+	assert.Contains(t, r, "centrality_score")
+	assert.Equal(t, []any{}, r["reached_via"], "reached_via is always present, [] when empty")
+}
+
+// TestQueryPayloadResultsNeverNull: an empty result list is [], not null.
+func TestQueryPayloadResultsNeverNull(t *testing.T) {
+	raw, err := json.Marshal(output.NewQueryPayload("q", "/vault", true, nil))
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"results":[]`)
+}
+
+// TestStatusPayloadShape pins the status vocabulary shared by the CLI and
+// MCP (ADR-0005, review D2). mode is present only when set (watch/MCP).
+func TestStatusPayloadShape(t *testing.T) {
+	raw, err := json.Marshal(testStatusInfo().Payload(""))
+	require.NoError(t, err)
+	var got map[string]any
+	require.NoError(t, json.Unmarshal(raw, &got))
+	assert.Equal(t, "/vault/.riffle/index.bin", got["index_path"])
+	assert.Equal(t, float64(42), got["notes_count"])
+	assert.Equal(t, float64(130), got["chunks_count"])
+	assert.Equal(t, float64(0), got["stale_entries"])
+	assert.Equal(t, 1.2, got["index_size_mb"])
+	assert.Equal(t, []any{".md"}, got["extensions"])
+	assert.Equal(t, true, got["relative_paths"])
+	assert.Equal(t, "bge-small-en-v1.5", got["embedding_model"])
+	assert.Equal(t, "2026-05-02T10:00:00Z", got["last_built"])
+	assert.Contains(t, got, "hygiene")
+	assert.NotContains(t, got, "mode")
+
+	raw, err = json.Marshal(testStatusInfo().Payload("events"))
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"mode":"events"`)
 }
 
 func TestPrettyQueryShowsChunkSnippet(t *testing.T) {
@@ -159,7 +200,7 @@ func TestStatusLLMHygieneOmitsZeroCounts(t *testing.T) {
 
 func TestIndexLLM(t *testing.T) {
 	var buf bytes.Buffer
-	output.WriteIndexLLM(&buf, "/vault", 14, 312, []string{".md"}, 2.1)
+	output.WriteIndexLLM(&buf, output.IndexPayload{Path: "/vault", Changed: 14, Skipped: 312, Extensions: []string{".md"}, DurationSeconds: 2.1})
 	out := buf.String()
 	assert.Contains(t, out, "path=/vault")
 	assert.Contains(t, out, "changed=14")

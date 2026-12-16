@@ -283,7 +283,7 @@ README and ADR performance claims (154 ms per embedding, <200 ms queries, the in
 
 ### LICENSE — flagged, not fixed
 
-**The repository is public (`gh repo view`: `visibility: PUBLIC`, `licenseInfo: null`) and has no LICENSE file.** By default that means all rights reserved: nobody can legally use, modify or redistribute the code, which undercuts publishing it. The README has no license section either. The owner needs to choose a license; this review does not add one.
+**[Fixed in the fix pass below: MIT.]** **The repository is public (`gh repo view`: `visibility: PUBLIC`, `licenseInfo: null`) and has no LICENSE file.** By default that means all rights reserved: nobody can legally use, modify or redistribute the code, which undercuts publishing it. The README has no license section either. The owner needs to choose a license; this review does not add one.
 
 ### D1 — High: README describes an output contract agents never see
 
@@ -384,3 +384,46 @@ Write it against the contract as it stands today, and revise it after A2/D1/D2 a
 - `td` (required by AGENTS.md) is not installed on this machine, so the session couldn't run `td usage --new-session`.
 - Running the review added the model files to the gitignored paths `internal/embedder/model/` and `internal/tokenizer/data/` via `make fetch-model`. The working tree is otherwise unchanged.
 - The benchmark numbers in A6, C13, C15 and C16 come from a synthetic store with random vectors, on Apple Silicon. Treat them as orders of magnitude, not as exact values.
+
+---
+
+## Fix pass — 2026-12-16
+
+Branch `fix/review-2026-12-16`, cut from `main` after `review/2026-12-16` was fast-forwarded into it. Not pushed, not merged. One commit per work item. Each bug fix got a regression test that failed before the fix.
+
+### Fixed
+
+| Finding | Commit | What changed |
+|---|---|---|
+| LICENSE (§4) | `c17e4a5` | MIT `LICENSE`, copyright 2026 Allan Kent. README "Licence" section credits the embedded BAAI/bge-small-en-v1.5 model (MIT). |
+| C1 | `14caedf` | The walker reads the vault root's own files. The root is depth 0, so its notes survive any `--depth`. |
+| C2 | `14caedf` | A symlink entry never returns `filepath.SkipDir`. A repeated, excluded or too-deep symlink is skipped by itself and no longer stops the walk of its later siblings. |
+| C4 | `14caedf` | A note or chunk with no vector gets `store.NoVectorID` (MaxUint32) instead of 0. Semantic-edge discovery and carry-over skip it. **Store format bumped to v7**: a v6 file can hold aliased IDs that can't be told apart, so it is refused and rebuilt by a full walk (`index` and `watch` do this automatically). |
+| C5 | `14caedf` | `--exclude` matches vault-relative paths and globs as well as basenames, with the same rules as the watcher. This covers `index` and `watch`, which share the walker. README flag tables updated. |
+| C6 | `14caedf` | Wikilinks are matched over the whole body, and link text is masked before sentence splitting, so `[[v1.2 notes]]`, `[[What is X?]]` and `[[St. Louis]]` survive. Note embeds (`![[Note]]`) count as links. Attachment embeds (`![[x.png]]`) are skipped so they don't flag notes as having broken links. |
+| T1 | `5bef1a2` | `TestEndToEnd` and `TestWatchEndToEnd` assert on the JSON envelope and JSON errors. The test vault has a root-level note (C1 end to end). |
+| T7 | `5bef1a2` | Tokenizer tests skip when `data/tokenizer.json` is absent. Integration `skipIfNoModel` requires both model env vars. |
+| CI (T1) | `5bef1a2` | `.github/workflows/ci.yml` runs a gofmt check, `go vet` (including the integration tag), `go test`, `go test -race` and the integration tests, with the model cached. |
+| C20 (gofmt) | `5bef1a2` | `gofmt -w` on the five files listed in the summary. |
+| A2 | step 5 commit (last on the branch) | `docs/adr/0005-cli-output-contract.md`. The murli envelope stays the default for non-terminal callers. `--format plain\|json\|yaml` now works on `index`, `query`, `status`, `graph` and `clean`, and overrides terminal detection. `json`/`yaml` also switch errors to JSON. An unknown value fails early with `invalid_argument`. |
+| D2 | step 5 commit | One vocabulary, with the payload types in `internal/output`. `riffle_query` returns `{query, root, relative, results}` like the CLI. `riffle_status` uses the CLI's names (`index_path`, `notes_count`, `index_size_mb` as a float, `last_built`, …) plus `mode`. `reached_via` is always present (`[]` when empty). `root` is always absolute. The HTTP and stdio transports share one query/status handler. |
+| D1 | step 5 commit | README "Output Design Decision" rewritten. Each command's terminal and envelope output is documented. New "Output contract" section (modes, error object, exit codes). Upgrade notes cover the MCP field renames and the v7 store. `--schema` `returns` now describes the envelope and the full `query` result object, including the `results` array. |
+| C9 (partial) | step 5 commit | `cmd.Execute` replaces `murlicobra.Execute`: an `AgentError` keeps its type, exit code and suggestion on a terminal too (for example, `no_results` exits 1 with its own hint). The config keys `format`, `pretty` and `relative` are documented as not read. |
+| D4, D5, D6 (partial) | step 5 commit | Tool and flag descriptions say what `score` is and that it isn't the sort key, about the threshold's BM25 exception, that `--relative=false` exists, that graph seeds include the extension, and what `stale_entries` is. Stale v1 wording removed from the root help and the `index`, `status` and `clean` agent descriptions. |
+
+Suite before the last commit: `go test ./...` (154 tests, 17 packages), `go test -race ./...` and `go test -tags integration .` with the model all pass. `go vet` and `gofmt -l` are clean.
+
+### Deferred, and why
+
+- **C2, recursive symlink following.** A symlinked directory still has only its top-level files read. Following it recursively (PRD decision #2) changes which paths notes are indexed under, and it needs a policy for a directory that is reachable both directly and through a link. That is a behaviour decision, not a bug fix.
+- **C6, related resolution gaps.** `[[Note#Heading]]`, `[[folder/Note]]`, frontmatter `aliases` and inline `#tags` are still unresolved. Each one changes graph and hygiene semantics and needs its own tests.
+- **C9, the rest.** Errors that aren't `AgentError` still exit 1 on a terminal and 2 otherwise, because murli's middleware decides this. The dead config keys are documented, not removed, so existing config files don't break.
+- **D3 (MCP protocol conformance), C14 (Origin check and auth).** Out of scope for this pass. These are the next most important agent-facing fixes.
+- **README "HNSW" wording (A1, D5).** It depends on the A1 decision (an ADR for flat search, or wiring HNSW in properly).
+- **Not in this pass's scope:** A1, A3–A8, C3, C7, C8, C10–C19, the rest of C20, T2–T6, T8 and T9. The suggested order of work above still applies; next are doc hygiene (A3, A4) and the C3 watch-shutdown race.
+
+### Notes for whoever picks this up
+
+- **Breaking for MCP clients:** `riffle_query` now returns an object instead of a bare array, and `riffle_status` fields are renamed. See ADR-0005 for the mapping.
+- `--format plain` called from a non-terminal still writes errors to stderr as JSON (murli decides this). ADR-0005 records it.
+- The CI workflow has not run on GitHub yet, because the branch isn't pushed. Action versions are `actions/checkout@v4`, `actions/setup-go@v5` and `actions/cache@v4`.

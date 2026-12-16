@@ -138,3 +138,45 @@ Stablecoins are becoming the dominant settlement rail in emerging markets.
 	assert.Contains(t, note.Summary, "Stablecoins are becoming the dominant settlement rail")
 	assert.Contains(t, note.Summary, "strategy")
 }
+
+// TestWikiLinkTargetsWithSentencePunctuation guards review C6: the body
+// used to be split into sentences before wikilinks were matched, so a
+// target containing ".", "!" or "?" was cut in half and dropped.
+func TestWikiLinkTargetsWithSentencePunctuation(t *testing.T) {
+	content := []byte(`# Releases
+
+Before shipping, read [[v1.2 notes]] carefully. Then answer [[What is X?]] and [[Wow!]] too. We met in [[St. Louis]].`)
+
+	note := parser.Parse(content)
+	var targets []string
+	for _, l := range note.WikiLinks {
+		targets = append(targets, l.Target)
+	}
+	require.Equal(t, []string{"v1.2 notes", "What is X?", "Wow!", "St. Louis"}, targets)
+
+	// Context still spans ±1 sentence around the link, and the link's own
+	// sentence is not split at the punctuation inside the target.
+	assert.Contains(t, note.WikiLinks[0].Context, "Before shipping, read [[v1.2 notes]] carefully.")
+	assert.Contains(t, note.WikiLinks[0].Context, "Then answer")
+}
+
+// TestWikiLinkAliasWithPunctuation covers [[target|alias]] where only the
+// alias carries sentence punctuation.
+func TestWikiLinkAliasWithPunctuation(t *testing.T) {
+	note := parser.Parse([]byte("See [[Release Plan|the plan, v2.0!]] for details."))
+	require.Len(t, note.WikiLinks, 1)
+	assert.Equal(t, "Release Plan", note.WikiLinks[0].Target)
+}
+
+// TestNoteEmbedIsALinkButAttachmentEmbedIsNot: ![[Other note]]
+// transcludes a note, so it is a link. ![[diagram.png]] embeds an
+// attachment, which is never an indexed note; extracting it would flag
+// every note with an image as having a broken link.
+func TestNoteEmbedIsALinkButAttachmentEmbedIsNot(t *testing.T) {
+	note := parser.Parse([]byte("Overview: ![[Design v1.0]] and ![[diagram.png]] and ![[spec.md]]."))
+	var targets []string
+	for _, l := range note.WikiLinks {
+		targets = append(targets, l.Target)
+	}
+	assert.Equal(t, []string{"Design v1.0", "spec.md"}, targets)
+}

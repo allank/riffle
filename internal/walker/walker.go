@@ -140,38 +140,47 @@ func (w *Walker) Walk(ctx context.Context) (<-chan NoteResult, <-chan error) {
 				return nil
 			}
 
-			// Handle symlinks: WalkDir uses Lstat so symlinks appear as non-dirs.
-			if d.Type()&fs.ModeSymlink != 0 {
-				info, statErr := os.Stat(path) // follow the symlink
-				if statErr != nil {
+			// skip is what to return for an entry that must not be walked.
+			// For a symlink it must be nil: to WalkDir a symlink is a
+			// non-directory entry, and SkipDir returned for a non-directory
+			// skips every remaining entry in the parent directory.
+			isSymlink := d.Type()&fs.ModeSymlink != 0
+			skip := filepath.SkipDir
+			if isSymlink {
+				skip = nil
+			}
+
+			rel, _ := filepath.Rel(w.cfg.Root, path)
+			isRoot := rel == "."
+
+			if !isRoot {
+				if !isSymlink && !d.IsDir() {
 					return nil
 				}
-				if !info.IsDir() {
-					return nil // symlink to file, skip
+				name := d.Name()
+				if hardExcludes[name] || w.isExcluded(name, rel) {
+					return skip
+				}
+				depth := strings.Count(rel, string(os.PathSeparator)) + 1
+				if w.cfg.MaxDepth > 0 && depth > w.cfg.MaxDepth {
+					return skip
+				}
+			}
+
+			// Handle symlinks: WalkDir uses Lstat so symlinks appear as non-dirs.
+			// A symlink to a directory has only its top-level files read
+			// (WalkDir does not descend into it).
+			if isSymlink {
+				info, statErr := os.Stat(path) // follow the symlink
+				if statErr != nil || !info.IsDir() {
+					return nil // broken link or symlink to a file
 				}
 				// Symlink to directory: check for cycles via inode
 				if st, ok := info.Sys().(*syscall.Stat_t); ok {
 					if _, loaded := w.visited.LoadOrStore(st.Ino, struct{}{}); loaded {
-						return filepath.SkipDir
+						return nil
 					}
 				}
-			} else if !d.IsDir() {
-				return nil
-			}
-
-			rel, _ := filepath.Rel(w.cfg.Root, path)
-			if rel == "." {
-				return nil
-			}
-
-			name := d.Name()
-			if hardExcludes[name] || w.isExcluded(name) {
-				return filepath.SkipDir
-			}
-
-			depth := strings.Count(rel, string(os.PathSeparator)) + 1
-			if w.cfg.MaxDepth > 0 && depth > w.cfg.MaxDepth {
-				return filepath.SkipDir
 			}
 
 			select {
@@ -234,7 +243,7 @@ func (w *Walker) Walk(ctx context.Context) (<-chan NoteResult, <-chan error) {
 		// 2. Build parent-child relationships
 		for rel := range dirs {
 			parent := filepath.Dir(rel)
-			if parent != "." && parent != "" {
+			if parent != rel && parent != "" {
 				if pInfo, ok := dirs[parent]; ok {
 					pInfo.subdirs = append(pInfo.subdirs, rel)
 				}
@@ -382,9 +391,21 @@ func (w *Walker) parseAndEmbed(relPath, absPath string, fileHash [32]byte) NoteR
 	return result
 }
 
-func (w *Walker) isExcluded(name string) bool {
+// isExcluded reports whether a directory should be skipped. Patterns use
+// filepath.Match glob syntax and match either the basename ("vendor",
+// "*.gen") or the path relative to the vault root ("work/monorepo",
+// "work/*/vendor"). This mirrors internal/watcher's isExcluded, so
+// `riffle index` and `riffle watch` honour --exclude the same way.
+func (w *Walker) isExcluded(name, rel string) bool {
 	for _, pat := range w.cfg.Excludes {
 		if matched, _ := filepath.Match(pat, name); matched {
+			return true
+		}
+		cleanPat := filepath.Clean(pat)
+		if rel == cleanPat || strings.HasPrefix(rel, cleanPat+string(os.PathSeparator)) {
+			return true
+		}
+		if matched, _ := filepath.Match(cleanPat, rel); matched {
 			return true
 		}
 	}

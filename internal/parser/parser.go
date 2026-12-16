@@ -6,6 +6,7 @@
 package parser
 
 import (
+	"path/filepath"
 	"regexp"
 	"strings"
 )
@@ -36,8 +37,8 @@ type Chunk struct {
 
 // Note is the parsed result of one Markdown file.
 type Note struct {
-	Title     string
-	Tags      []string
+	Title string
+	Tags  []string
 	// HasFrontmatter is true if the file had a leading YAML frontmatter
 	// block at all, independent of whether it contained a tags field —
 	// used for the no-frontmatter hygiene signal.
@@ -165,9 +166,9 @@ func cleanValue(s string) string {
 // returns the first heading seen as the note's title.
 func extractChunks(body []byte, bodyOffset int) (title string, chunks []Chunk) {
 	type paragraph struct {
-		heading             string
-		text                string
-		startByte, endByte  int
+		heading            string
+		text               string
+		startByte, endByte int
 	}
 
 	var paragraphs []paragraph
@@ -266,43 +267,73 @@ func extractChunks(body []byte, bodyOffset int) (title string, chunks []Chunk) {
 
 // extractWikiLinks finds [[target]] references and attaches ±1 sentence
 // of surrounding context.
+//
+// Links are matched over the whole body, and the text inside each link is
+// masked before sentence splitting, so a target such as [[v1.2 notes]] or
+// [[What is X?]] is neither cut in half nor treated as a sentence end
+// (review C6). An embed of an attachment (![[diagram.png]]) is skipped:
+// it can never resolve to an indexed note. An embed of a note
+// (![[Other note]]) is a transclusion and counts as a link.
 func extractWikiLinks(body []byte) []WikiLink {
-	sentences := splitSentences(string(body))
+	text := string(body)
+	matches := wikilinkRe.FindAllStringSubmatchIndex(text, -1)
+	if matches == nil {
+		return nil
+	}
+
+	masked := []byte(text)
+	for _, m := range matches {
+		for i := m[0]; i < m[1]; i++ {
+			switch masked[i] {
+			case '.', '!', '?', '\n':
+				masked[i] = '_'
+			}
+		}
+	}
+	spans := sentenceRe.FindAllStringIndex(string(masked), -1)
+	type sentence struct {
+		start, end int
+		text       string
+	}
+	var sentences []sentence
+	for _, sp := range spans {
+		if s := strings.TrimSpace(text[sp[0]:sp[1]]); s != "" {
+			sentences = append(sentences, sentence{sp[0], sp[1], s})
+		}
+	}
 
 	var links []WikiLink
-	for i, s := range sentences {
-		matches := wikilinkRe.FindAllStringSubmatch(s, -1)
-		if matches == nil {
+	si := 0
+	for _, m := range matches {
+		if m[0] > 0 && text[m[0]-1] == '!' && isAttachment(text[m[2]:m[3]]) {
 			continue
 		}
-		lo, hi := i-1, i+1
-		if lo < 0 {
-			lo = 0
+		for si < len(sentences)-1 && sentences[si].end <= m[0] {
+			si++
 		}
-		if hi >= len(sentences) {
-			hi = len(sentences) - 1
+		lo, hi := max(si-1, 0), min(si+1, len(sentences)-1)
+		parts := make([]string, 0, hi-lo+1)
+		for _, s := range sentences[lo : hi+1] {
+			parts = append(parts, s.text)
 		}
-		context := strings.TrimSpace(strings.Join(sentences[lo:hi+1], " "))
-		for _, m := range matches {
-			links = append(links, WikiLink{
-				Target:  strings.TrimSpace(m[1]),
-				Context: context,
-			})
-		}
+		links = append(links, WikiLink{
+			Target:  strings.TrimSpace(text[m[2]:m[3]]),
+			Context: strings.TrimSpace(strings.Join(parts, " ")),
+		})
 	}
 	return links
 }
 
-func splitSentences(text string) []string {
-	matches := sentenceRe.FindAllString(text, -1)
-	var sentences []string
-	for _, m := range matches {
-		s := strings.TrimSpace(m)
-		if s != "" {
-			sentences = append(sentences, s)
-		}
-	}
-	return sentences
+// attachmentExtRe matches a short file extension that starts with a
+// letter, such as ".png", ".pdf" or ".mp4". It deliberately rejects
+// ".2 notes" and ".0", which are parts of note names ("v1.2 notes",
+// "Design v1.0"), not extensions.
+var attachmentExtRe = regexp.MustCompile(`^\.[A-Za-z][A-Za-z0-9]{0,4}$`)
+
+// isAttachment reports whether an embed target names a non-note file.
+func isAttachment(target string) bool {
+	ext := filepath.Ext(strings.TrimSpace(target))
+	return attachmentExtRe.MatchString(ext) && !strings.EqualFold(ext, ".md")
 }
 
 func buildSummary(note Note) string {

@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"time"
@@ -20,25 +21,27 @@ func init() {
 	rootCmd.AddCommand(statusCmd)
 	statusCmd.Flags().String("index", "", "Path to index root")
 	statusCmd.Flags().Bool("pretty", false, "Human-readable output")
+	addFormatFlag(statusCmd)
 
 	murlicobra.Annotate(statusCmd, murli.Metadata{
-		AgentDescription: "Returns status and statistics of the semantic summary index (e.g. file count, size, extensions, build time).",
+		AgentDescription: "Returns status and statistics of the note/chunk index (note and chunk counts, size, extensions, build time, vault hygiene).",
 		WhenToUse:        "Use when you need to inspect if an index is built, its size, the extensions included, or when it was last updated.",
 		Idempotent:       true,
 		Returns: &murli.ReturnSchema{
 			Type:        "json",
-			Description: "Index statistics",
+			Description: "The murli envelope {\"status\":\"ok\",\"result\":{...}} whose result is described by shape. Same shape as the riffle_status MCP tool, which also adds mode.",
 			Shape: map[string]any{
 				"index_path":      "string (absolute path to index.bin)",
 				"notes_count":     "int (number of notes indexed)",
 				"chunks_count":    "int (number of chunks indexed)",
-				"stale_entries":   "int (count of stale entries waiting for re-index)",
+				"stale_entries":   "int (reserved; currently always 0)",
 				"index_size_mb":   "float (size of index file in megabytes)",
 				"extensions":      "[]string (indexed file extensions)",
 				"relative_paths":  "bool (whether paths are relative)",
 				"embedding_model": "string (name of the model used)",
 				"last_built":      "string (RFC3339 timestamp)",
-				"hygiene":         "object (informational vault-quality counts: total_notes, isolated, untagged, no_frontmatter, short, broken_link, stub)",
+				"mode":            "string (riffle_status MCP tool only: watcher mode, events or polling)",
+				"hygiene":         "object (informational vault-quality counts: total_notes, and {count, percentage} for isolated, untagged, no_frontmatter, short, broken_link, stub)",
 			},
 		},
 		Examples: []string{
@@ -64,6 +67,9 @@ func runStatus(cmd *cobra.Command, args []string) error {
 		if err != nil {
 			return err
 		}
+	}
+	if indexRoot, err = filepath.Abs(indexRoot); err != nil {
+		return err
 	}
 	indexPath := filepath.Join(indexRoot, ".riffle", "index.bin")
 
@@ -95,28 +101,12 @@ func runStatus(cmd *cobra.Command, args []string) error {
 		Hygiene:    hygiene,
 	}
 
-	writer := murlicobra.NewWriter(cmd)
-
-	if writer.IsTTY() {
+	human := func(w io.Writer) {
 		if pretty {
-			output.WritePrettyStatus(os.Stdout, statusInfo)
+			output.WritePrettyStatus(w, statusInfo)
 		} else {
-			output.WriteStatusLLM(os.Stdout, statusInfo)
+			output.WriteStatusLLM(w, statusInfo)
 		}
-	} else {
-		payload := map[string]any{
-			"index_path":      indexPath,
-			"notes_count":     statusInfo.Notes,
-			"chunks_count":    statusInfo.Chunks,
-			"stale_entries":   0,
-			"index_size_mb":   sizeMB,
-			"extensions":      s.ExtList,
-			"relative_paths":  true,
-			"embedding_model": s.Model,
-			"last_built":      buildTime,
-			"hygiene":         hygiene.ToMap(),
-		}
-		writer.WriteSuccess("", payload)
 	}
-	return nil
+	return emit(cmd, human, statusInfo.Payload(""))
 }

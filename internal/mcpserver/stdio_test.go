@@ -82,10 +82,12 @@ func TestStdioServer(t *testing.T) {
 	require.Len(t, content, 1)
 	item := content[0].(map[string]any)
 	assert.Equal(t, "text", item["type"])
-	var queryResults []indexer.QueryResult
-	require.NoError(t, json.Unmarshal([]byte(item["text"].(string)), &queryResults))
+	var queryPayload map[string]any
+	require.NoError(t, json.Unmarshal([]byte(item["text"].(string)), &queryPayload))
+	assert.Equal(t, "/vault", queryPayload["root"])
+	queryResults := queryPayload["results"].([]any)
 	require.Len(t, queryResults, 1)
-	assert.Equal(t, "security/oauth2", queryResults[0].Path)
+	assert.Equal(t, "security/oauth2", queryResults[0].(map[string]any)["path"])
 
 	// Response 5: riffle_status
 	var resp5 map[string]any
@@ -96,7 +98,7 @@ func TestStdioServer(t *testing.T) {
 	item = statusContent[0].(map[string]any)
 	var st map[string]any
 	require.NoError(t, json.Unmarshal([]byte(item["text"].(string)), &st))
-	assert.Equal(t, float64(12), st["notes"])
+	assert.Equal(t, float64(12), st["notes_count"])
 	assert.Equal(t, "events", st["mode"])
 
 	// Response 6: riffle_graph

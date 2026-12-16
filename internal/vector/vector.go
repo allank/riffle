@@ -227,10 +227,10 @@ func (h *hnswIndex) Add(id uint64, vec []float32) error {
 	for l := startLevel; l >= 0; l-- {
 		// Find closest neighbors at layer l
 		neighbors := h.searchLayer(vec, candidates, h.efConstruction, l)
-		
+
 		// Link up
 		h.linkNodes(newNode, neighbors, l)
-		
+
 		// Set candidates for next layer
 		candidates = make([]uint64, len(neighbors))
 		for idx, n := range neighbors {
@@ -322,7 +322,7 @@ func (h *hnswIndex) linkNodes(newNode *hnswNode, neighbors []nodeDist, l int) {
 
 	for _, nb := range neighbors {
 		neighborNode := h.nodes[nb.ID]
-		
+
 		// Bidirectional link
 		newNode.Links[l] = append(newNode.Links[l], nb.ID)
 		neighborNode.Links[l] = append(neighborNode.Links[l], newNode.ID)
@@ -383,7 +383,7 @@ func (h *hnswIndex) Search(query []float32, k int) ([]Result, error) {
 
 	// 2. Search layer 0 with efSearch
 	neighbors := h.searchLayer(query, []uint64{currObj}, h.efSearch, 0)
-	
+
 	if k > len(neighbors) {
 		k = len(neighbors)
 	}
@@ -406,7 +406,7 @@ func (h *hnswIndex) Save(w io.Writer) error {
 	if err := binary.Write(w, binary.LittleEndian, h.enterNodeID); err != nil {
 		return err
 	}
-	
+
 	var enterExistsByte uint8
 	if h.enterNodeExists {
 		enterExistsByte = 1
@@ -436,13 +436,13 @@ func (h *hnswIndex) Save(w io.Writer) error {
 				return err
 			}
 		}
-		
+
 		// Links serialization: number of levels
 		levels := int32(len(n.Links))
 		if err := binary.Write(w, binary.LittleEndian, levels); err != nil {
 			return err
 		}
-		
+
 		// For each level, write the links
 		for l := 0; l < int(levels); l++ {
 			numLinks := int32(len(n.Links[l]))
@@ -470,13 +470,13 @@ func (h *hnswIndex) Load(r io.Reader) error {
 	if err := binary.Read(r, binary.LittleEndian, &h.enterNodeID); err != nil {
 		return err
 	}
-	
+
 	var enterExistsByte uint8
 	if err := binary.Read(r, binary.LittleEndian, &enterExistsByte); err != nil {
 		return err
 	}
 	h.enterNodeExists = enterExistsByte == 1
-	
+
 	var maxLevel int32
 	if err := binary.Read(r, binary.LittleEndian, &maxLevel); err != nil {
 		return err
@@ -490,17 +490,17 @@ func (h *hnswIndex) Load(r io.Reader) error {
 		if err := binary.Read(r, binary.LittleEndian, &id); err != nil {
 			return err
 		}
-		
+
 		vectorVal := make([]float32, h.dims)
 		if err := binary.Read(r, binary.LittleEndian, vectorVal); err != nil {
 			return err
 		}
-		
+
 		var levels int32
 		if err := binary.Read(r, binary.LittleEndian, &levels); err != nil {
 			return err
 		}
-		
+
 		links := make([][]uint64, levels)
 		for l := 0; l < int(levels); l++ {
 			var numLinks int32

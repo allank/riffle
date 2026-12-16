@@ -172,7 +172,9 @@ func BuildSemanticEdgesForDirty(s *store.Store, dirtyNoteIDs []uint32) ([]store.
 	}
 	vidToNote := make(map[uint32]uint32, len(s.Nodes))
 	for i, n := range s.Nodes {
-		vidToNote[n.VectorID] = uint32(i)
+		if n.VectorID != store.NoVectorID {
+			vidToNote[n.VectorID] = uint32(i)
+		}
 	}
 
 	var edges []store.Edge
@@ -180,7 +182,11 @@ func BuildSemanticEdgesForDirty(s *store.Store, dirtyNoteIDs []uint32) ([]store.
 		if int(noteID) >= len(s.Nodes) {
 			continue
 		}
-		vec, ok := s.Vector.Get(uint64(s.Nodes[noteID].VectorID))
+		vid := s.Nodes[noteID].VectorID
+		if vid == store.NoVectorID {
+			continue
+		}
+		vec, ok := s.Vector.Get(uint64(vid))
 		if !ok {
 			continue
 		}

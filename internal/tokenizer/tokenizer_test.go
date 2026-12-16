@@ -1,6 +1,7 @@
 package tokenizer_test
 
 import (
+	"os"
 	"testing"
 
 	"github.com/allank/riffle/internal/tokenizer"
@@ -8,8 +9,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// mustLoad skips, like internal/embedder's tests, when the tokenizer
+// hasn't been fetched: data/tokenizer.json is gitignored and arrives via
+// `make fetch-model`.
 func mustLoad(t *testing.T) *tokenizer.Tokenizer {
 	t.Helper()
+	if _, err := os.Stat("data/tokenizer.json"); os.IsNotExist(err) {
+		t.Skip("data/tokenizer.json not present; run make fetch-model")
+	}
 	tok, err := tokenizer.LoadFile("data/tokenizer.json")
 	require.NoError(t, err)
 	return tok

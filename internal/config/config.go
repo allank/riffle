@@ -8,7 +8,11 @@ import (
 )
 
 type Config struct {
-	Top             int
+	Top int
+	// Format, Pretty and Relative are parsed from [defaults] for
+	// compatibility but not read by any command: use the flags. Format in
+	// particular must not be configurable, because a config default would
+	// change what agents receive (docs/adr/0005-cli-output-contract.md).
 	Format          string
 	Pretty          bool
 	Relative        bool

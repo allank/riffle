@@ -2,7 +2,7 @@ package cmd
 
 import (
 	"fmt"
-	"os"
+	"io"
 	"path/filepath"
 
 	"github.com/spf13/cobra"
@@ -21,9 +21,9 @@ func init() {
 	rootCmd.AddCommand(queryCmd)
 	queryCmd.Flags().String("index", "", "Path to index root (auto-discovers from CWD if empty)")
 	queryCmd.Flags().Int("top", 0, "Number of results (0=use config)")
-	queryCmd.Flags().Float64("threshold", 0.0, "Minimum similarity score")
-	queryCmd.Flags().String("format", "", "Output format: plain, json, yaml")
-	queryCmd.Flags().Bool("relative", true, "Output relative paths")
+	queryCmd.Flags().Float64("threshold", 0.0, "Minimum cosine similarity for semantically recalled hits (keyword-only hits are not filtered)")
+	addFormatFlag(queryCmd)
+	queryCmd.Flags().Bool("relative", true, "Output paths relative to the vault root (use --relative=false for absolute paths)")
 	queryCmd.Flags().Bool("pretty", false, "Human-readable table")
 
 	murlicobra.Annotate(queryCmd, murli.Metadata{
@@ -35,15 +35,20 @@ func init() {
 		},
 		Returns: &murli.ReturnSchema{
 			Type:        "json",
-			Description: "Ranked list of matching chunks with their parent note path and similarity score",
+			Description: "The murli envelope {\"status\":\"ok\",\"result\":{...}} whose result is described by shape. Results are in rank order (fused keyword+semantic rank plus a small centrality boost), so score need not decrease. On no results: exit 1 and a no_results JSON error on stderr. Same shape as the riffle_query MCP tool.",
 			Shape: map[string]any{
-				"path":             "string (relative or absolute path to the note containing the match)",
-				"score":            "float (cosine similarity score, 0.0 to 1.0)",
-				"relevant_chunk":   "string (heading context of the matching chunk)",
-				"chunk_text":       "string (the matching chunk's text)",
-				"token_estimate":   "int (rough token count of chunk_text)",
-				"centrality_score": "float (the note's PageRank centrality; already factored into ranking as a small additive boost, see ADR-0004)",
-				"reached_via":      "[]object (edge path -- edge_type, path -- connecting this result to the nearest sufficiently-central note within a small hop bound; empty if already central, isolated, or none reachable)",
+				"query":    "string (the query text)",
+				"root":     "string (absolute path of the vault root)",
+				"relative": "bool (true when result paths are relative to root)",
+				"results": []any{map[string]any{
+					"path":             "string (path to the note containing the match; relative to root unless --relative=false)",
+					"score":            "float (cosine similarity of the best chunk, 0.0 to 1.0; not the sort key)",
+					"relevant_chunk":   "string (heading of the matching chunk)",
+					"chunk_text":       "string (the matching chunk's text, read from disk at query time)",
+					"token_estimate":   "int (rough token count of chunk_text, chars/4)",
+					"centrality_score": "float (the note's PageRank centrality; already factored into ranking as a small additive boost, see ADR-0004)",
+					"reached_via":      "[]object (always present; edge path of {edge_type, path} to the nearest sufficiently-central note within a small hop bound; [] if already central, isolated, or none reachable)",
+				}},
 			},
 		},
 		Examples: []string{
@@ -69,9 +74,6 @@ func runQuery(cmd *cobra.Command, args []string) error {
 	if top, _ := cmd.Flags().GetInt("top"); top > 0 {
 		cfg.Top = top
 	}
-	if f, _ := cmd.Flags().GetString("format"); f != "" {
-		cfg.Format = f
-	}
 	pretty, _ := cmd.Flags().GetBool("pretty")
 	relative, _ := cmd.Flags().GetBool("relative")
 	threshold, _ := cmd.Flags().GetFloat64("threshold")
@@ -82,6 +84,9 @@ func runQuery(cmd *cobra.Command, args []string) error {
 		if err != nil {
 			return err
 		}
+	}
+	if indexRoot, err = filepath.Abs(indexRoot); err != nil {
+		return err
 	}
 	indexPath := filepath.Join(indexRoot, ".riffle", "index.bin")
 
@@ -130,8 +135,6 @@ func runQuery(cmd *cobra.Command, args []string) error {
 		})
 	}
 
-	writer := murlicobra.NewWriter(cmd)
-
 	if len(results) == 0 {
 		return &murli.AgentError{
 			Code:        murli.ExitUserError,
@@ -142,26 +145,12 @@ func runQuery(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	if writer.IsTTY() {
-		switch {
-		case pretty:
-			output.WritePrettyQuery(os.Stdout, queryText, indexRoot, results)
-		default:
-			output.WritePlainQuery(os.Stdout, results)
+	human := func(w io.Writer) {
+		if pretty {
+			output.WritePrettyQuery(w, queryText, indexRoot, results)
+		} else {
+			output.WritePlainQuery(w, results)
 		}
-	} else {
-		payload := struct {
-			Query    string               `json:"query"`
-			Root     string               `json:"root"`
-			Relative bool                 `json:"relative"`
-			Results  []output.QueryResult `json:"results"`
-		}{
-			Query:    queryText,
-			Root:     indexRoot,
-			Relative: relative,
-			Results:  results,
-		}
-		writer.WriteSuccess("", payload)
 	}
-	return nil
+	return emit(cmd, human, output.NewQueryPayload(queryText, indexRoot, relative, results))
 }

@@ -50,7 +50,7 @@ type Indexes struct {
 // construction (see BuildGraph) don't need to re-derive it from
 // len(newStore.Nodes)-1 themselves.
 func AddNote(newStore *store.Store, idx Indexes, r walker.NoteResult) uint32 {
-	var noteVID uint32
+	noteVID := store.NoVectorID
 	if r.NoteVector != nil {
 		noteVID = uint32(idx.Note.Len())
 		_ = idx.Note.Add(uint64(noteVID), r.NoteVector)
@@ -108,8 +108,8 @@ func CarryOverNote(existing *store.Store, relPath string, newStore *store.Store,
 	}
 	oldNodeIdx, _ := existing.NodeIndexByPath(relPath)
 
-	var noteVID uint32
-	if existing.Vector != nil {
+	noteVID := store.NoVectorID
+	if existing.Vector != nil && oldNode.VectorID != store.NoVectorID {
 		if vec, ok := existing.Vector.Get(uint64(oldNode.VectorID)); ok {
 			noteVID = uint32(idx.Note.Len())
 			_ = idx.Note.Add(uint64(noteVID), vec)
@@ -127,8 +127,8 @@ func CarryOverNote(existing *store.Store, relPath string, newStore *store.Store,
 	noteID := uint32(len(newStore.Nodes) - 1)
 
 	for _, c := range existing.ChunksForNote(uint32(oldNodeIdx)) {
-		var vid uint32
-		if existing.ChunkVector != nil {
+		vid := store.NoVectorID
+		if existing.ChunkVector != nil && c.VectorID != store.NoVectorID {
 			if vec, ok := existing.ChunkVector.Get(uint64(c.VectorID)); ok {
 				vid = uint32(idx.Chunk.Len())
 				_ = idx.Chunk.Add(uint64(vid), vec)

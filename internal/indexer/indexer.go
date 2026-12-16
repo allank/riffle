@@ -12,56 +12,26 @@ import (
 	"github.com/allank/riffle/internal/bm25"
 	"github.com/allank/riffle/internal/embedder"
 	"github.com/allank/riffle/internal/indexbuild"
+	"github.com/allank/riffle/internal/output"
 	"github.com/allank/riffle/internal/store"
 	"github.com/allank/riffle/internal/vector"
 	"github.com/allank/riffle/internal/walker"
 )
 
-// QueryResult is one hit from a semantic search — the specific chunk
-// that matched, not just its parent note's path.
-type QueryResult struct {
-	Path          string  `json:"path"`
-	Score         float32 `json:"score"`
-	RelevantChunk string  `json:"relevant_chunk"`
-	ChunkText     string  `json:"chunk_text"`
-	TokenEstimate int     `json:"token_estimate"`
-	// CentralityScore is the note's stored PageRank centrality — see
-	// ADR-0004. It already influenced this result's rank via
-	// indexbuild.Query's additive boost; reported here too so a
-	// consumer can tell a well-linked hub apart from an isolated note
-	// without a second lookup.
-	CentralityScore float32 `json:"centrality_score"`
-	// ReachedVia is the edge path connecting this result to the nearest
-	// sufficiently-central note within a small hop bound — see
-	// indexbuild.ReachedVia. Empty if the note is already central,
-	// isolated, or has no such note reachable within the bound.
-	ReachedVia []ReachedViaStep `json:"reached_via,omitempty"`
-}
+// QueryResult is one hit from a query. It is the CLI's result type, so
+// `riffle query` and the riffle_query MCP tool share one vocabulary
+// (ADR-0005).
+type QueryResult = output.QueryResult
 
-// ReachedViaStep is one hop in a QueryResult's ReachedVia path, JSON-
-// tagged for direct CLI/MCP consumption.
-type ReachedViaStep struct {
-	EdgeType string `json:"edge_type"`
-	Path     string `json:"path"`
-}
-
-func reachedViaJSON(steps []indexbuild.ReachedViaStep) []ReachedViaStep {
-	if len(steps) == 0 {
-		return nil
-	}
-	out := make([]ReachedViaStep, len(steps))
-	for i, s := range steps {
-		out[i] = ReachedViaStep{EdgeType: s.EdgeType.String(), Path: s.Path}
-	}
-	return out
-}
+// ReachedViaStep is one hop in a QueryResult's ReachedVia path.
+type ReachedViaStep = output.ReachedViaStep
 
 // Status holds index health information returned to callers.
 type Status struct {
 	Index   string
 	Notes   int
 	Chunks  int
-	Size    string
+	SizeMB  float64
 	Stale   int
 	Ext     []string
 	Model   string
@@ -241,7 +211,7 @@ func (m *Manager) Query(ctx context.Context, q string, top int, threshold float6
 			ChunkText:       h.ChunkText,
 			TokenEstimate:   h.TokenEstimate,
 			CentralityScore: h.CentralityScore,
-			ReachedVia:      reachedViaJSON(h.ReachedVia),
+			ReachedVia:      output.ReachedViaFromIndexbuild(h.ReachedVia),
 		})
 	}
 	return results, nil
@@ -273,10 +243,9 @@ func (m *Manager) Status() Status {
 		return Status{Index: m.indexPath}
 	}
 
-	size := ""
+	var sizeMB float64
 	if info, err := os.Stat(m.indexPath); err == nil {
-		mb := float64(info.Size()) / (1024 * 1024)
-		size = fmt.Sprintf("%.1fMB", mb)
+		sizeMB = float64(info.Size()) / (1024 * 1024)
 	}
 
 	built := time.Unix(s.Header.BuildTime, 0).UTC().Format(time.RFC3339)
@@ -285,7 +254,7 @@ func (m *Manager) Status() Status {
 		Index:   m.indexPath,
 		Notes:   int(s.Header.NoteCount),
 		Chunks:  len(s.Chunks),
-		Size:    size,
+		SizeMB:  sizeMB,
 		Stale:   0,
 		Ext:     s.ExtList,
 		Model:   s.Model,

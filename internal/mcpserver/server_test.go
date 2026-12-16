@@ -143,11 +143,19 @@ func TestMCPQueryTool(t *testing.T) {
 	item := content[0].(map[string]any)
 	assert.Equal(t, "text", item["type"])
 
-	var queryResults []indexer.QueryResult
-	require.NoError(t, json.Unmarshal([]byte(item["text"].(string)), &queryResults))
-	require.Len(t, queryResults, 2)
-	assert.Equal(t, "security/oauth2", queryResults[0].Path)
-	assert.InDelta(t, 0.91, queryResults[0].Score, 0.001)
+	// Same shape as the CLI's query result (ADR-0005, review D2): the
+	// query, the absolute vault root and the results array.
+	var payload map[string]any
+	require.NoError(t, json.Unmarshal([]byte(item["text"].(string)), &payload))
+	assert.Equal(t, "OAuth token", payload["query"])
+	assert.Equal(t, "/vault", payload["root"])
+	assert.Equal(t, true, payload["relative"])
+	results := payload["results"].([]any)
+	require.Len(t, results, 2)
+	first := results[0].(map[string]any)
+	assert.Equal(t, "security/oauth2", first["path"])
+	assert.InDelta(t, 0.91, first["score"], 0.001)
+	assert.Equal(t, []any{}, first["reached_via"], "reached_via is always present, empty when there is no path")
 }
 
 func TestMCPQueryMissingQ(t *testing.T) {
@@ -244,7 +252,7 @@ func TestMCPStatusTool(t *testing.T) {
 			Index:  "/vault/.riffle/index.bin",
 			Notes:  42,
 			Chunks: 130,
-			Size:   "1.2MB",
+			SizeMB: 1.25,
 			Ext:    []string{".md"},
 			Model:  "bge-small-en-v1.5",
 			Built:  "2026-05-02T10:00:00Z",
@@ -261,9 +269,18 @@ func TestMCPStatusTool(t *testing.T) {
 
 	var st map[string]any
 	require.NoError(t, json.Unmarshal([]byte(item["text"].(string)), &st))
-	assert.Equal(t, float64(42), st["notes"])
-	assert.Equal(t, float64(130), st["chunks"])
+	// Same field names as `riffle status` (ADR-0005, review D2).
+	assert.Equal(t, "/vault/.riffle/index.bin", st["index_path"])
+	assert.Equal(t, float64(42), st["notes_count"])
+	assert.Equal(t, float64(130), st["chunks_count"])
+	assert.Equal(t, 1.25, st["index_size_mb"])
+	assert.Equal(t, []any{".md"}, st["extensions"])
+	assert.Equal(t, "bge-small-en-v1.5", st["embedding_model"])
+	assert.Equal(t, "2026-05-02T10:00:00Z", st["last_built"])
 	assert.Equal(t, "polling", st["mode"]) // mode comes from modeFunc, not Status struct
+	for _, old := range []string{"index", "notes", "chunks", "size", "ext", "built"} {
+		assert.NotContains(t, st, old, "MCP-only field name %q must be gone", old)
+	}
 }
 
 func TestMCPUnknownTool(t *testing.T) {

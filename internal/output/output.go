@@ -1,7 +1,6 @@
 package output
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
@@ -22,8 +21,34 @@ type QueryResult struct {
 	CentralityScore float32 `json:"centrality_score"`
 	// ReachedVia is the edge path connecting this result to the nearest
 	// sufficiently-central note within a small hop bound — see
-	// indexbuild.ReachedVia.
-	ReachedVia []ReachedViaStep `json:"reached_via,omitempty"`
+	// indexbuild.ReachedVia. Always present: [] when the note is already
+	// central, isolated, or has no such note within the bound.
+	ReachedVia []ReachedViaStep `json:"reached_via"`
+}
+
+// QueryPayload is the result of a query, shared by `riffle query` and the
+// riffle_query MCP tool so both speak one vocabulary (ADR-0005). Root is
+// the absolute vault root; when Relative is true, each result's Path is
+// relative to it.
+type QueryPayload struct {
+	Query    string        `json:"query"`
+	Root     string        `json:"root"`
+	Relative bool          `json:"relative"`
+	Results  []QueryResult `json:"results"`
+}
+
+// NewQueryPayload builds a QueryPayload, normalising nil slices to empty
+// ones so JSON carries [] rather than null.
+func NewQueryPayload(query, root string, relative bool, results []QueryResult) QueryPayload {
+	if results == nil {
+		results = []QueryResult{}
+	}
+	for i := range results {
+		if results[i].ReachedVia == nil {
+			results[i].ReachedVia = []ReachedViaStep{}
+		}
+	}
+	return QueryPayload{Query: query, Root: root, Relative: relative, Results: results}
 }
 
 // ReachedViaStep is one hop in a QueryResult's ReachedVia path, JSON-
@@ -34,13 +59,11 @@ type ReachedViaStep struct {
 }
 
 // ReachedViaFromIndexbuild converts indexbuild.Hit's ReachedVia steps
-// into this package's JSON-tagged ReachedViaStep, the same conversion
-// internal/indexer does for the MCP path — kept here too since
-// cmd/query.go builds output.QueryResult directly from indexbuild.Hit,
-// not via indexer.QueryResult.
+// into this package's JSON-tagged ReachedViaStep. Used by both the CLI
+// (cmd/query.go) and the MCP path (internal/indexer). Never returns nil.
 func ReachedViaFromIndexbuild(steps []indexbuild.ReachedViaStep) []ReachedViaStep {
 	if len(steps) == 0 {
-		return nil
+		return []ReachedViaStep{}
 	}
 	out := make([]ReachedViaStep, len(steps))
 	for i, s := range steps {
@@ -58,47 +81,19 @@ func WritePlainQuery(w io.Writer, results []QueryResult) {
 	}
 }
 
-// WriteJSONQuery writes structured JSON for LLM consumption.
-func WriteJSONQuery(w io.Writer, query, root string, relative bool, results []QueryResult) {
-	type jsonResult struct {
-		Path            string           `json:"path"`
-		Score           float32          `json:"score"`
-		RelevantChunk   string           `json:"relevant_chunk"`
-		ChunkText       string           `json:"chunk_text"`
-		TokenEstimate   int              `json:"token_estimate"`
-		CentralityScore float32          `json:"centrality_score"`
-		ReachedVia      []ReachedViaStep `json:"reached_via,omitempty"`
-	}
-	payload := struct {
-		Query    string       `json:"query"`
-		Root     string       `json:"root"`
-		Relative bool         `json:"relative"`
-		Results  []jsonResult `json:"results"`
-	}{
-		Query:    query,
-		Root:     root,
-		Relative: relative,
-	}
-	for _, r := range results {
-		payload.Results = append(payload.Results, jsonResult{
-			Path:            r.Path,
-			Score:           r.Score,
-			RelevantChunk:   r.RelevantChunk,
-			ChunkText:       r.ChunkText,
-			TokenEstimate:   r.TokenEstimate,
-			CentralityScore: r.CentralityScore,
-			ReachedVia:      r.ReachedVia,
-		})
-	}
-	enc := json.NewEncoder(w)
-	enc.SetIndent("", "  ")
-	enc.Encode(payload)
+// IndexPayload is the result of `riffle index`.
+type IndexPayload struct {
+	Path            string   `json:"path"`
+	Changed         int      `json:"changed"`
+	Skipped         int      `json:"skipped"`
+	Extensions      []string `json:"extensions"`
+	DurationSeconds float64  `json:"duration_seconds"`
 }
 
-// WriteIndexLLM writes the LLM-mode index completion line.
-func WriteIndexLLM(w io.Writer, path string, changed, skipped int, exts []string, durSecs float64) {
+// WriteIndexLLM writes the human-mode index completion line.
+func WriteIndexLLM(w io.Writer, p IndexPayload) {
 	fmt.Fprintf(w, "indexed path=%s changed=%d skipped=%d ext=%s duration=%.1fs\n",
-		path, changed, skipped, strings.Join(exts, ","), durSecs)
+		p.Path, p.Changed, p.Skipped, strings.Join(p.Extensions, ","), p.DurationSeconds)
 }
 
 // StatusInfo bundles riffle status's display fields — extracted after
@@ -117,7 +112,47 @@ type StatusInfo struct {
 	Hygiene    indexbuild.HygieneCounts
 }
 
-// WriteStatusLLM writes the LLM-mode status line.
+// StatusPayload is the result of a status request, shared by
+// `riffle status` and the riffle_status MCP tool (ADR-0005). Mode is the
+// watcher's mode ("events" or "polling") and is present only from
+// `riffle watch`.
+type StatusPayload struct {
+	IndexPath      string         `json:"index_path"`
+	NotesCount     int            `json:"notes_count"`
+	ChunksCount    int            `json:"chunks_count"`
+	StaleEntries   int            `json:"stale_entries"`
+	IndexSizeMB    float64        `json:"index_size_mb"`
+	Extensions     []string       `json:"extensions"`
+	RelativePaths  bool           `json:"relative_paths"`
+	EmbeddingModel string         `json:"embedding_model"`
+	LastBuilt      string         `json:"last_built"`
+	Mode           string         `json:"mode,omitempty"`
+	Hygiene        map[string]any `json:"hygiene"`
+}
+
+// Payload converts StatusInfo to the shared StatusPayload. mode is ""
+// outside `riffle watch`.
+func (info StatusInfo) Payload(mode string) StatusPayload {
+	ext := info.Extensions
+	if ext == nil {
+		ext = []string{}
+	}
+	return StatusPayload{
+		IndexPath:      info.IndexPath,
+		NotesCount:     info.Notes,
+		ChunksCount:    info.Chunks,
+		StaleEntries:   info.Stale,
+		IndexSizeMB:    info.SizeMB,
+		Extensions:     ext,
+		RelativePaths:  info.Relative,
+		EmbeddingModel: info.Model,
+		LastBuilt:      info.BuiltAt,
+		Mode:           mode,
+		Hygiene:        info.Hygiene.ToMap(),
+	}
+}
+
+// WriteStatusLLM writes the human-mode status line.
 func WriteStatusLLM(w io.Writer, info StatusInfo) {
 	fmt.Fprintf(w, "index=%s notes=%d chunks=%d size=%.1fMB stale=%d ext=%s relative=%v model=%s built=%s hygiene=%s\n",
 		info.IndexPath, info.Notes, info.Chunks, info.SizeMB, info.Stale, strings.Join(info.Extensions, ","),

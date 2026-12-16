@@ -60,8 +60,8 @@ func getStatusBuiltTime(t *testing.T, addr string) string {
 	item := content[0].(map[string]any)
 	var st map[string]any
 	require.NoError(t, json.Unmarshal([]byte(item["text"].(string)), &st))
-	built, ok := st["built"].(string)
-	require.True(t, ok, "expected built field to be a string")
+	built, ok := st["last_built"].(string)
+	require.True(t, ok, "expected last_built field to be a string")
 	return built
 }
 
@@ -70,10 +70,7 @@ func TestWatchEndToEnd(t *testing.T) {
 	bin := buildBinary(t)
 	vault := makeTestVault(t)
 
-	env := append(os.Environ(),
-		"RIFFLE_MODEL_PATH="+os.Getenv("RIFFLE_MODEL_PATH"),
-		"RIFFLE_TOKENIZER_PATH="+os.Getenv("RIFFLE_TOKENIZER_PATH"),
-	)
+	env := os.Environ()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -127,7 +124,7 @@ func TestWatchEndToEnd(t *testing.T) {
 	assert.Equal(t, vault, health["watching"])
 	assert.Equal(t, "events", health["mode"])
 
-	// 2. riffle_status via MCP includes mode and dir count.
+	// 2. riffle_status via MCP includes mode and note count.
 	statusResult := mcpCall(t, addr, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"riffle_status","arguments":{}}}`)
 	assert.Nil(t, statusResult["error"])
 	rpcResult := statusResult["result"].(map[string]any)
@@ -136,19 +133,24 @@ func TestWatchEndToEnd(t *testing.T) {
 	var st map[string]any
 	require.NoError(t, json.Unmarshal([]byte(item["text"].(string)), &st))
 	assert.Equal(t, "events", st["mode"])
-	assert.Greater(t, st["dirs"].(float64), float64(0))
+	notes, ok := st["notes_count"].(float64)
+	require.True(t, ok, "riffle_status must report a numeric note count: %v", st)
+	assert.Equal(t, float64(6), notes)
 
 	// 3. riffle_query returns results.
 	queryResult := mcpCall(t, addr, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"riffle_query","arguments":{"q":"OAuth token authentication","top":5}}}`)
 	assert.Nil(t, queryResult["error"])
 	qContent := queryResult["result"].(map[string]any)["content"].([]any)
 	qItem := qContent[0].(map[string]any)
-	var queryResults []map[string]any
-	require.NoError(t, json.Unmarshal([]byte(qItem["text"].(string)), &queryResults))
+	// Same shape as `riffle query` (ADR-0005): query, root, results.
+	var queryPayload map[string]any
+	require.NoError(t, json.Unmarshal([]byte(qItem["text"].(string)), &queryPayload))
+	assert.Equal(t, vault, queryPayload["root"])
+	queryResults, _ := queryPayload["results"].([]any)
 	assert.NotEmpty(t, queryResults)
 	found := false
 	for _, r := range queryResults {
-		if strings.Contains(r["path"].(string), "oauth2") {
+		if strings.Contains(r.(map[string]any)["path"].(string), "oauth2") {
 			found = true
 		}
 	}

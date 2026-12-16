@@ -31,15 +31,15 @@ const (
 
 type bertLayerWeights struct {
 	qW, kW, vW               *mat.Dense
-	qB, kB, vB                []float64
-	attnOutW                  *mat.Dense
-	attnOutB                  []float64
-	attnLNWeight, attnLNBias  []float64
-	interW                    *mat.Dense
-	interB                    []float64
-	outW                      *mat.Dense
-	outB                      []float64
-	outLNWeight, outLNBias    []float64
+	qB, kB, vB               []float64
+	attnOutW                 *mat.Dense
+	attnOutB                 []float64
+	attnLNWeight, attnLNBias []float64
+	interW                   *mat.Dense
+	interB                   []float64
+	outW                     *mat.Dense
+	outB                     []float64
+	outLNWeight, outLNBias   []float64
 }
 
 // bertModel holds BGE-small's weights loaded into gonum matrices.
