@@ -15,17 +15,17 @@ Run one block only; each overwrites the last.
 **A (recommended).** Names the audience, the mechanisms people search for and the outcome, without claiming novelty.
 
 ```bash
-gh repo edit https://github.com/allank/riffle --description 'Offline semantic index for Markdown and Obsidian vaults: hybrid keyword + semantic search, a wikilink graph and an MCP server in one Go binary, so agents read the passage they need.'
+gh repo edit https://github.com/allank/riffle --description 'Offline semantic index for Markdown and Obsidian vaults: hybrid keyword + semantic search, a wikilink graph and an MCP server in a Go CLI, so agents read the passage they need.'
 ```
 
-**B.** Keep the current description. No command.
+**B.** Keep the current description. No command. Since [ADR-0007](../adr/0007-onnx-runtime-embedder.md) it is inaccurate: Riffle now needs ONNX Runtime beside the binary, so "single-binary" no longer holds. A and C were reworded for the same reason (2026-12-17).
 
 > A single-binary CLI that builds and queries a semantic index of a local Markdown vault — primarily aimed at Obsidian vaults and other large note collections.
 
 **C.** Outcome first, short.
 
 ```bash
-gh repo edit https://github.com/allank/riffle --description 'Lets coding agents read the one passage they need from your notes instead of walking files. Offline, one Go binary.'
+gh repo edit https://github.com/allank/riffle --description 'Lets coding agents read the one passage they need from your notes instead of walking files. Offline, in Go.'
 ```
 
 ## 2. Topics (add 14; none exist today)

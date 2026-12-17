@@ -4,9 +4,9 @@
 
 # Riffle
 
-A single-binary CLI that builds and queries a semantic index of a local Markdown vault — primarily aimed at Obsidian vaults and other large note collections.
+A Go CLI that builds and queries a semantic index of a local Markdown vault — primarily aimed at Obsidian vaults and other large note collections.
 
-Riffle lets a coding agent ask for the one passage it needs instead of walking the file tree. None of its parts are new: BM25 keyword search, sentence embeddings, Reciprocal Rank Fusion, a wikilink and tag graph with PageRank, and an MCP server all have prior art. What Riffle tries is the combination, for a personal note graph: offline, with the embedding model inside one Go binary, plus an agent skill (`riffle skill`) that tells the agent how to use it.
+Riffle lets a coding agent ask for the one passage it needs instead of walking the file tree. None of its parts are new: BM25 keyword search, sentence embeddings, Reciprocal Rank Fusion, a wikilink and tag graph with PageRank, and an MCP server all have prior art. What Riffle tries is the combination, for a personal note graph: offline, with the embedding model inside the binary, plus an agent skill (`riffle skill`) that tells the agent how to use it.
 
 ---
 
@@ -36,7 +36,7 @@ A vault changes incrementally — you update a few notes, add a new file. Re-emb
 
 ### Why an Embedded Offline Model?
 
-Sending note content to an external embedding API at index time creates a dependency, a cost, and a privacy concern. Riffle embeds `BAAI/bge-small-en-v1.5` — a 384-dimensional, ~127MB sentence-transformers model — directly into the binary at build time, run through a hand-written pure-Go forward pass. No ONNX Runtime, no CGo, no C compiler, no network call, no API key, no data leaving the machine. The binary is large (~145MB with the model embedded) but it is the complete, self-contained unit. See `docs/adr/0002-pure-go-bge-small-inference.md` for why ONNX Runtime was dropped in favour of this.
+Sending note content to an external embedding API at index time creates a dependency, a cost, and a privacy concern. Riffle embeds `BAAI/bge-small-en-v1.5` — a 384-dimensional, ~127MB sentence-transformers model — directly into the binary at build time, run locally through [ONNX Runtime](https://onnxruntime.ai/). No network call, no API key, no data leaving the machine. The binary is large (~145MB with the model embedded) and needs the ONNX Runtime shared library installed alongside it (`brew install onnxruntime`). An earlier version ran the model through a pure-Go forward pass to avoid that dependency; it was about 25x slower on real notes, so it was dropped. See `docs/adr/0007-onnx-runtime-embedder.md`.
 
 ### The Output Design Decision
 
@@ -74,7 +74,7 @@ The CLI and the MCP tools (`riffle watch`) return the same fields, so an agent l
 
 Riffle went through a significant rebuild (see `docs/riffle-architecture-v2.md` and `docs/adr/`). If you have an index from before that rebuild, a few things to know before you reindex.
 
-**What changed.** The index moved from folder-level summaries to note/chunk-level retrieval — each note is parsed, chunked at heading/paragraph boundaries, and embedded individually rather than summarised as part of its containing folder. Keyword search (BM25) now runs alongside semantic search, fused via Reciprocal Rank Fusion. A graph layer (explicit wikilinks, semantic k-NN, shared tags) and PageRank centrality now inform ranking, explorable directly via `riffle graph`. The embedding model changed too: `all-MiniLM-L6-v2` via ONNX Runtime was replaced with `BAAI/bge-small-en-v1.5` via a hand-written pure-Go forward pass — no ONNX Runtime, no CGo, no C compiler needed to build.
+**What changed.** The index moved from folder-level summaries to note/chunk-level retrieval — each note is parsed, chunked at heading/paragraph boundaries, and embedded individually rather than summarised as part of its containing folder. Keyword search (BM25) now runs alongside semantic search, fused via Reciprocal Rank Fusion. A graph layer (explicit wikilinks, semantic k-NN, shared tags) and PageRank centrality now inform ranking, explorable directly via `riffle graph`. The embedding model changed too: `all-MiniLM-L6-v2` via ONNX Runtime was replaced with `BAAI/bge-small-en-v1.5` For a while it ran through a hand-written pure-Go forward pass; it now runs through ONNX Runtime again ([ADR-0007](docs/adr/0007-onnx-runtime-embedder.md)). The vectors are identical, so an index built by the pure-Go versions does not need a rebuild for that change.
 
 **Clean and reindex.** The on-disk index format has changed repeatedly across this rebuild (store format is now version 7). An incompatible old index is auto-detected and triggers a full rebuild on its own when you run `riffle index` or `riffle watch`; `query`, `status` and `graph` report the version mismatch until you do. The cleanest migration path is still to start fresh rather than rely on that fallback:
 
@@ -83,7 +83,7 @@ riffle clean
 riffle index ~/vault --full
 ```
 
-**Performance, honestly.** The pure-Go embedder is not yet optimised — roughly 14x slower per embedding than the ONNX Runtime it replaced (~154ms vs ~11ms, unoptimised), a deliberate tradeoff to drop the CGo/ONNX build dependency. A first full index of a large vault is genuinely CPU-bound and can take a while; it runs at `--concurrency` (default: all your CPU cores), so expect it to use everything it can get. An investigation of the three obvious optimisations (float32 arithmetic, raw slice access, parallel attention heads) found only modest gains, and none of them is in Riffle (see the ADR-0002 addendum). Build speed is tracked in [#19](https://github.com/allank/riffle/issues/19). Subsequent runs only re-embed changed notes, so this cost is mostly a one-time tax per full rebuild, not a steady-state one.
+**Performance, honestly.** A first full index is CPU-bound: its time follows the total amount of text embedded. It runs at `--concurrency` (default: all your CPU cores), so expect it to use everything it can get. On an Apple M1, a 30-note, 256-chunk test vault (`scripts/bench-vault.sh`) builds in about 23 seconds; one embedding costs about 0.6 ms per token on one core. The earlier pure-Go embedder took 511 seconds for the same vault, about 22x longer, which is why Riffle moved to ONNX Runtime and gave up its CGo-free single binary ([ADR-0007](docs/adr/0007-onnx-runtime-embedder.md), [#19](https://github.com/allank/riffle/issues/19)). Each one-shot `riffle query` pays about 70 ms to start the ONNX Runtime session; `riffle watch` and the MCP server pay it once. Subsequent index runs only re-embed changed notes, so build cost is mostly a one-time tax per full rebuild.
 
 **Vault hygiene.** Riffle only embeds files matching `--ext` (default `.md`), but it still has to *walk* every directory in the tree to find them — including ones full of non-Markdown content. If you have code repositories, large binary asset dumps, or other non-Markdown projects sitting inside the vault, the most effective fix is to move them out entirely (nothing to walk, nothing to reindex). If something genuinely needs to stay, exclude it explicitly:
 
@@ -574,8 +574,14 @@ Riffle's vector index is hand-written pure Go — no external vector-search libr
 
 ### Prerequisites
 
-- Go 1.26+
-- Nothing else. No C compiler, no ONNX Runtime, no CGo — the embedder is pure Go.
+- Go 1.26+ with CGo enabled (the default) and a C toolchain (Xcode Command Line Tools on macOS, `gcc` on Linux)
+- ONNX Runtime 1.25 or later, tested with 1.32.0:
+  - macOS: `brew install onnxruntime`
+  - Linux: Linuxbrew, or unpack Microsoft's `onnxruntime-linux-<arch>-<version>.tgz` [release](https://github.com/microsoft/onnxruntime/releases) and put `lib/libonnxruntime.so` in `/usr/local/lib`
+
+Riffle loads the library at run time from `$RIFFLE_ONNXRUNTIME_LIB` if set, otherwise from `/opt/homebrew/lib`, `/usr/local/lib`, `/usr/lib` (and Linuxbrew), otherwise from the system loader's search path. The binary is not linked against it, so the same binary works with any compatible install. Plain `go install` gives a binary without the model, so it needs `RIFFLE_MODEL_PATH` (below) as well as ONNX Runtime; use `make install` instead.
+
+Cross-compiling with `CGO_ENABLED=0` no longer works ([ADR-0007](docs/adr/0007-onnx-runtime-embedder.md)). Build on each target platform; `make build-native` writes `riffle-<os>-<arch>`.
 
 ### 1. Fetch the embedding model (one-time)
 
@@ -583,10 +589,10 @@ Riffle's vector index is hand-written pure Go — no external vector-search libr
 make fetch-model
 ```
 
-This downloads `BAAI/bge-small-en-v1.5` (~127MB safetensors weights) and its tokenizer from HuggingFace into:
+This downloads `BAAI/bge-small-en-v1.5`'s ONNX export (~127MB) and its tokenizer from HuggingFace into:
 
 ```
-internal/embedder/model/model.safetensors
+internal/embedder/model/model.onnx
 internal/embedder/model/tokenizer.json
 internal/tokenizer/data/tokenizer.json
 ```
@@ -604,7 +610,7 @@ make build
 The dev binary does **not** embed the model. You must tell it where the files are at runtime via environment variables:
 
 ```bash
-export RIFFLE_MODEL_PATH=internal/embedder/model/model.safetensors
+export RIFFLE_MODEL_PATH=internal/embedder/model/model.onnx
 export RIFFLE_TOKENIZER_PATH=internal/embedder/model/tokenizer.json
 ./riffle index ~/vault
 ```
@@ -615,7 +621,7 @@ export RIFFLE_TOKENIZER_PATH=internal/embedder/model/tokenizer.json
 make build-release
 ```
 
-This compiles with `-tags embedmodel`, which activates `//go:embed` directives for the model and tokenizer files. The result is a single self-contained binary (~145MB) that requires no environment variables and no external files at runtime.
+This compiles with `-tags embedmodel`, which activates `//go:embed` directives for the model and tokenizer files. The result is a binary (~145MB) that carries the model and tokenizer, so it needs no environment variables and no model files at runtime. It still needs ONNX Runtime installed (see Prerequisites).
 
 ```bash
 ./riffle index ~/vault   # just works, no env vars needed
@@ -673,11 +679,11 @@ Release binaries embed the [BAAI/bge-small-en-v1.5](https://huggingface.co/BAAI/
 Riffle was designed and built through conversational AI — specifically through an extended session with **Claude** (Anthropic), using Claude Code as the development environment. The project went from a problem statement to a working, tested Go binary without writing code by hand in the conventional sense. The experience of doing this is part of what the project is testing.
 
 **Language & runtime**
-- [Go](https://go.dev/) 1.26+ — chosen for single-binary distribution and good concurrency primitives; no CGo anywhere in the stack
+- [Go](https://go.dev/) 1.26+ — chosen for simple distribution and good concurrency primitives; CGo is used only to call ONNX Runtime
 
 **Embedding**
-- [BAAI/bge-small-en-v1.5](https://huggingface.co/BAAI/bge-small-en-v1.5) — 384-dimensional sentence embedding model, trained for asymmetric search (short queries against longer documents); run via a hand-written pure-Go BERT forward pass (no ONNX Runtime, no CGo — see ADR-0002)
-- [gonum](https://www.gonum.org/) — numerical routines used in the pure-Go forward pass's matrix math
+- [BAAI/bge-small-en-v1.5](https://huggingface.co/BAAI/bge-small-en-v1.5) — 384-dimensional sentence embedding model, trained for asymmetric search (short queries against longer documents); run from its ONNX export
+- [ONNX Runtime](https://onnxruntime.ai/) via [onnxruntime_go](https://github.com/yalue/onnxruntime_go) — inference engine, loaded as a shared library at run time (see ADR-0007, which supersedes ADR-0002's pure-Go forward pass)
 
 **Vector & keyword search**
 - Hand-written pure-Go vector index — no external vector-search library; can run as flat brute-force cosine search or HNSW (Hierarchical Navigable Small World), chosen by expected corpus size at construction time
