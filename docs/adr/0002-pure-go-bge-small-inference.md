@@ -1,6 +1,6 @@
 # Adopt BGE-small-en-v1.5 via a hand-rolled pure-Go forward pass, not ONNX Runtime
 
-**Status:** accepted
+**Status:** superseded by [ADR-0007](0007-onnx-runtime-embedder.md) (2026-12-17)
 
 The v2 architecture draft proposed switching from `all-MiniLM-L6-v2` to `BAAI/bge-small-en-v1.5` (better-suited retrieval objective) while keeping ONNX Runtime for inference. Separately, we verified `onnxruntime_go` breaks the project's own `CGO_ENABLED=0` release build targets today (reproducible `go build` failure — "build constraints exclude all Go files").
 
