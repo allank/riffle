@@ -158,10 +158,10 @@ func TestManagerQueryKeywordRecallRescuesNote(t *testing.T) {
 }
 
 func TestManagerQueryParaphraseUsesSemanticRecall(t *testing.T) {
-	modelPath := filepath.Join("..", "embedder", "model", "model.safetensors")
+	modelPath := filepath.Join("..", "embedder", "model", "model.onnx")
 	tokPath := filepath.Join("..", "embedder", "model", "tokenizer.json")
 	if _, err := os.Stat(modelPath); os.IsNotExist(err) {
-		t.Skip("model/model.safetensors not present; run make fetch-model")
+		t.Skip("model/model.onnx not present; run make fetch-model")
 	}
 	emb, err := embedder.New(modelPath, tokPath)
 	require.NoError(t, err)

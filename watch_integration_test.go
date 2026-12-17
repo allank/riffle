@@ -158,6 +158,12 @@ func TestWatchEndToEnd(t *testing.T) {
 
 	// 4. Record current built time, then modify a file and wait for re-index.
 	builtBefore := getStatusBuiltTime(t, addr)
+	// last_built has one-second resolution. With ONNX Runtime the rebuild
+	// can finish inside the same second as the first build, which would
+	// leave the timestamp unchanged, so start the edit in a later second.
+	if b, err := time.Parse(time.RFC3339, builtBefore); err == nil {
+		time.Sleep(time.Until(b.Add(time.Second)) + 50*time.Millisecond)
+	}
 
 	require.NoError(t, os.WriteFile(
 		filepath.Join(vault, "security/oauth2/notes.md"),

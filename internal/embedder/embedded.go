@@ -4,7 +4,7 @@ package embedder
 
 import _ "embed"
 
-//go:embed model/model.safetensors
+//go:embed model/model.onnx
 var embeddedModel []byte
 
 //go:embed model/tokenizer.json

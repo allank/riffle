@@ -5,7 +5,7 @@ LDFLAGS := -X github.com/allank/riffle/cmd.Version=$(VERSION)
 GOFLAGS := -trimpath -ldflags "$(LDFLAGS)"
 PREFIX  ?= $(shell $(GO) env GOPATH)/bin
 
-.PHONY: build test fetch-model clean clean-bin build-release build-darwin-arm64 build-darwin-amd64 build-linux-amd64 build-linux-arm64 tag install uninstall
+.PHONY: build test fetch-model clean clean-bin build-release build-native tag install uninstall
 
 build: fetch-model
 	$(GO) build $(GOFLAGS) -o $(BINARY) .
@@ -13,17 +13,18 @@ build: fetch-model
 test:
 	$(GO) test ./...
 
-# Downloads BAAI/bge-small-en-v1.5 safetensors weights + tokenizer from HuggingFace.
-# Run via the pure-Go forward pass in internal/embedder — no ONNX Runtime, no CGo.
+# Downloads BAAI/bge-small-en-v1.5's ONNX export (fp32) + tokenizer from HuggingFace.
+# Inference runs through ONNX Runtime (CGo; the shared library is loaded at run
+# time — `brew install onnxruntime`, or set RIFFLE_ONNXRUNTIME_LIB). See ADR-0007.
 # tokenizer.json is placed in both locations:
 #   internal/embedder/model/  — required by the //go:embed directive in embedded.go
 #   internal/tokenizer/data/  — required by the tokenizer package tests
 fetch-model:
-	@if [ ! -f internal/embedder/model/model.safetensors ] || [ ! -f internal/embedder/model/tokenizer.json ]; then \
-		echo "Downloading BGE-small-en-v1.5 weights (~127MB)..."; \
+	@if [ ! -f internal/embedder/model/model.onnx ] || [ ! -f internal/embedder/model/tokenizer.json ]; then \
+		echo "Downloading BGE-small-en-v1.5 ONNX model (~127MB)..."; \
 		mkdir -p internal/embedder/model internal/tokenizer/data; \
-		curl -fsSL "https://huggingface.co/BAAI/bge-small-en-v1.5/resolve/main/model.safetensors" \
-			-o internal/embedder/model/model.safetensors; \
+		curl -fsSL "https://huggingface.co/BAAI/bge-small-en-v1.5/resolve/main/onnx/model.onnx" \
+			-o internal/embedder/model/model.onnx; \
 		curl -fsSL "https://huggingface.co/BAAI/bge-small-en-v1.5/resolve/main/tokenizer.json" \
 			-o internal/embedder/model/tokenizer.json; \
 		cp internal/embedder/model/tokenizer.json internal/tokenizer/data/tokenizer.json; \
@@ -49,17 +50,11 @@ install: build-release
 uninstall:
 	rm -f $(PREFIX)/$(BINARY)
 
-build-darwin-arm64:
-	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 $(GO) build $(GOFLAGS) -o $(BINARY)-darwin-arm64 .
-
-build-darwin-amd64:
-	CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 $(GO) build $(GOFLAGS) -o $(BINARY)-darwin-amd64 .
-
-build-linux-amd64:
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build $(GOFLAGS) -o $(BINARY)-linux-amd64 .
-
-build-linux-arm64:
-	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GO) build $(GOFLAGS) -o $(BINARY)-linux-arm64 .
+# Release binaries need CGo and are built natively on each target
+# (CGO_ENABLED=0 cross-compiles no longer work: ADR-0007). The ONNX Runtime
+# library is not linked in; it is loaded at run time on the target machine.
+build-native: build-release
+	cp $(BINARY) $(BINARY)-$(shell $(GO) env GOOS)-$(shell $(GO) env GOARCH)
 
 # Create an annotated git tag: make tag VERSION=v1.0.0
 tag:
