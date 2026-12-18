@@ -76,10 +76,11 @@ With [Homebrew](https://brew.sh) (tested on macOS; Linuxbrew should work but is 
 
 ```bash
 brew tap allank/riffle https://github.com/allank/riffle
+brew trust --formula allank/riffle/riffle
 brew install allank/riffle/riffle
 ```
 
-The formula lives in this repository (`Formula/riffle.rb`), not in homebrew-core. It builds Riffle from source with the model embedded, and pulls in ONNX Runtime as a dependency. To build it yourself instead, see [Building from Source](#building-from-source).
+Current Homebrew refuses formulae from third-party taps until you trust them; the `trust` line grants that for this one formula only. The formula lives in this repository (`Formula/riffle.rb`), not in homebrew-core. It builds Riffle from source with the model embedded, and pulls in ONNX Runtime as a dependency. To build it yourself instead, see [Building from Source](#building-from-source).
 
 ## Upgrading from an Earlier Build
 
