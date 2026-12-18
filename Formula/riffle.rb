@@ -1,6 +1,7 @@
 # Homebrew formula for Riffle, served from this repository as a tap:
 #
 #   brew tap allank/riffle https://github.com/allank/riffle
+#   brew trust --formula allank/riffle/riffle
 #   brew install allank/riffle/riffle
 #
 # Builds from source against Homebrew's ONNX Runtime and embeds the
