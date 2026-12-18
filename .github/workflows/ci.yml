@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+env:
+  # The embedder runs BGE-small through ONNX Runtime via CGo (ADR-0007).
+  # Keep in step with the version Riffle is tested against locally.
+  ORT_VERSION: 1.32.0
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -17,6 +22,12 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+
+      - name: Install ONNX Runtime
+        run: |
+          curl -fsSL "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSION}/onnxruntime-linux-x64-${ORT_VERSION}.tgz" \
+            | tar xz -C "$RUNNER_TEMP"
+          echo "RIFFLE_ONNXRUNTIME_LIB=$RUNNER_TEMP/onnxruntime-linux-x64-${ORT_VERSION}/lib/libonnxruntime.so" >> "$GITHUB_ENV"
 
       - name: gofmt
         run: |
@@ -37,7 +48,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            internal/embedder/model/model.safetensors
+            internal/embedder/model/model.onnx
             internal/embedder/model/tokenizer.json
             internal/tokenizer/data/tokenizer.json
           key: bge-small-en-v1.5-${{ hashFiles('Makefile') }}
@@ -53,6 +64,6 @@ jobs:
 
       - name: Integration tests
         env:
-          RIFFLE_MODEL_PATH: ${{ github.workspace }}/internal/embedder/model/model.safetensors
+          RIFFLE_MODEL_PATH: ${{ github.workspace }}/internal/embedder/model/model.onnx
           RIFFLE_TOKENIZER_PATH: ${{ github.workspace }}/internal/embedder/model/tokenizer.json
         run: go test -tags integration -count=1 .
