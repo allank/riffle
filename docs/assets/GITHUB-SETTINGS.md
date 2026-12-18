@@ -10,6 +10,8 @@ Visibility, license, homepage and the Releases/Packages sidebar stay as they are
 
 ## 1. Description: choose ONE
 
+**Applied 2026-12-18:** option A, as reworded below for ADR-0007. The social preview PNG was re-rendered with the tagline "Go CLI" at the same time.
+
 Run one block only; each overwrites the last.
 
 **A (recommended).** Names the audience, the mechanisms people search for and the outcome, without claiming novelty.

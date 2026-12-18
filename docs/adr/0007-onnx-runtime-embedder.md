@@ -63,4 +63,4 @@ One intra-op thread per Run, with the existing `--concurrency` workers providing
 3. **CI** — resolved: the workflow installs Microsoft's `onnxruntime-linux-x64` 1.32.0 tarball and passed on #25.
 4. **Start-up cost.** If the ~70 ms session creation matters for one-shot `riffle query`, options are caching the optimised graph on disk (`SetOptimizedModelFilePath`) or a lower graph-optimisation level. Either needs the golden-vector test to keep passing.
 5. **Windows** was never a target and is still untested; `onnxruntime_go` supports it, with `onnxruntime.dll`.
-6. **Public face still says "one Go binary".** `docs/assets/social-preview.svg` (and its PNG export, uploaded under the repository's social preview setting) and the live GitHub repository description carry the old claim. `docs/assets/GITHUB-SETTINGS.md` has reworded description options; the artwork and the live settings were left unchanged.
+6. **Public face** — resolved 2026-12-18: the social preview tagline now reads "Go CLI" instead of "one Go binary" (SVG and PNG re-rendered), and the live repository description uses the reworded option A from `docs/assets/GITHUB-SETTINGS.md`.
