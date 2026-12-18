@@ -55,12 +55,12 @@ One intra-op thread per Run, with the existing `--concurrency` workers providing
 
 ## Open questions
 
-1. **Distribution route (proposal, not decided).** Options, in the order I'd suggest:
+1. **Distribution route — decided 2026-12-18: a Homebrew formula in this repository** (`Formula/riffle.rb`), installed as a tap with `brew tap allank/riffle https://github.com/allank/riffle`. Not submitted to homebrew-core. It builds from the release tag against Homebrew's `onnxruntime`, embeds the model pinned by Hugging Face revision and sha256, and wraps the binary so `RIFFLE_ONNXRUNTIME_LIB` defaults to Homebrew's library. First release: v3.0.0. Each release needs the formula's `url` and `sha256` bumped. The options that were weighed, in the order they were proposed:
    - *Homebrew formula that `depends_on "onnxruntime"`* and builds natively. Fits the target user (macOS, Obsidian), Homebrew already ships a bottled ONNX Runtime 1.32, and the default library path already looks there. Linux users would use Linuxbrew or install ONNX Runtime from Microsoft's release tarball.
    - *Release archives that bundle `libonnxruntime`* (about 22 MB on macOS) next to the binary, found via an rpath-style lookup beside the executable. Self-contained, but Riffle then ships and has to update a third-party native library, and macOS needs both signed.
    - *Download ONNX Runtime on first run* into a cache directory. Smallest install, but it adds a network fetch to an offline tool, which the README argues against.
 2. **ONNX Runtime version policy.** The binding (`onnxruntime_go` v1.29.0) requires ONNX Runtime API version 25 or later. CI pins 1.32.0 (`ORT_VERSION` in `ci.yml`). Decide whether to pin a range in the formula and test against Homebrew's version as it moves.
-3. **CI is unverified until pushed.** The workflow now downloads Microsoft's `onnxruntime-linux-x64` 1.32.0 tarball; the tarball layout was checked locally, the run was not.
+3. **CI** — resolved: the workflow installs Microsoft's `onnxruntime-linux-x64` 1.32.0 tarball and passed on #25.
 4. **Start-up cost.** If the ~70 ms session creation matters for one-shot `riffle query`, options are caching the optimised graph on disk (`SetOptimizedModelFilePath`) or a lower graph-optimisation level. Either needs the golden-vector test to keep passing.
 5. **Windows** was never a target and is still untested; `onnxruntime_go` supports it, with `onnxruntime.dll`.
 6. **Public face still says "one Go binary".** `docs/assets/social-preview.svg` (and its PNG export, uploaded under the repository's social preview setting) and the live GitHub repository description carry the old claim. `docs/assets/GITHUB-SETTINGS.md` has reworded description options; the artwork and the live settings were left unchanged.
