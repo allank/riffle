@@ -31,6 +31,6 @@
     <text x="470" y="300" fill="#FBF8F1" font-size="112" font-weight="700" letter-spacing="-2">Riffle</text>
     <text x="474" y="362" fill="#C9D1E0" font-size="34">Index a Markdown vault so agents read</text>
     <text x="474" y="406" fill="#C9D1E0" font-size="34">the one passage they need.</text>
-    <text x="474" y="478" fill="#F2A93B" font-size="24" font-weight="600">Offline · keyword + semantic · wikilink graph · MCP · one Go binary</text>
+    <text x="474" y="478" fill="#F2A93B" font-size="24" font-weight="600">Offline · keyword + semantic · wikilink graph · MCP · Go CLI</text>
   </g>
 </svg>
