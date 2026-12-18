@@ -70,6 +70,17 @@ The CLI and the MCP tools (`riffle watch`) return the same fields, so an agent l
 
 ---
 
+## Install
+
+With [Homebrew](https://brew.sh) (tested on macOS; Linuxbrew should work but is untested):
+
+```bash
+brew tap allank/riffle https://github.com/allank/riffle
+brew install allank/riffle/riffle
+```
+
+The formula lives in this repository (`Formula/riffle.rb`), not in homebrew-core. It builds Riffle from source with the model embedded, and pulls in ONNX Runtime as a dependency. To build it yourself instead, see [Building from Source](#building-from-source).
+
 ## Upgrading from an Earlier Build
 
 Riffle went through a significant rebuild (see `docs/riffle-architecture-v2.md` and `docs/adr/`). If you have an index from before that rebuild, a few things to know before you reindex.

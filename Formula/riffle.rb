@@ -6,6 +6,9 @@
 # Builds from source against Homebrew's ONNX Runtime and embeds the
 # BGE-small-en-v1.5 model, pinned by Hugging Face revision and checksum.
 # See docs/adr/0007-onnx-runtime-embedder.md.
+#
+# On each release: tag it, then set url to the new tag's tarball and sha256
+# to `curl -fsSL <url> | shasum -a 256`.
 class Riffle < Formula
   desc "Offline semantic index of Markdown and Obsidian vaults for coding agents"
   homepage "https://github.com/allank/riffle"
